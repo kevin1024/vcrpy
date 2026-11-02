@@ -25,6 +25,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
     - The ``body`` matcher no longer fails with ``UnboundLocalError`` on an empty ``bytearray`` body sent with ``Transfer-Encoding: chunked``
     - ``ignore_hosts`` with a regular expression no longer fails on a request without a host
     - ``filter_post_data_parameters`` leaves a JSON body that isn't an object as it is, instead of failing when it contains a filtered name
+    - ``filter_post_data_parameters`` filters ``multipart/form-data`` bodies whose ``Content-Type`` header is bytes
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
     - Fix a boto3 client that was used in a cassette sending its later requests, made with no cassette active, through that exited cassette on urllib3 2.x. Since 9.4.2 the cassette's connection goes back to botocore's pool once its response is read, and vcrpy didn't take it back out of botocore's pools when the cassette exited (#1122)
 
