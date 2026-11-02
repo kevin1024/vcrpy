@@ -514,3 +514,13 @@ def test_cassette_selects_response_with_matching_blank_form_values(tmp_path):
     with recorder.use_cassette(path, record_mode="none") as cassette:
         assert cassette.play_response(missing_name)["body"]["string"] == b"missing name"
         assert cassette.play_response(empty_name)["body"]["string"] == b"empty name"
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "application/x-www-form-urlencoded"])
+def test_body_matcher_compares_form_fields(content_type):
+    def form_request(fields):
+        return request.Request("POST", "http://host.com/", fields, {"Content-Type": content_type})
+
+    matchers.body(form_request({"a": "1"}), form_request({"a": "1"}))
+    with pytest.raises(AssertionError):
+        matchers.body(form_request({"a": "1"}), form_request({"a": "2"}))
