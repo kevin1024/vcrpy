@@ -375,14 +375,15 @@ def decode_response(response):
         return response
     encoding = content_encoding[0]
     decompressor = AVAILABLE_DECOMPRESSORS.get(encoding)
-    if not decompressor:
+    body = response["body"].get("string")
+    if not decompressor or body is None:
+        # A response without a body, like one to a HEAD request, has nothing to decompress.
         return response
 
     headers["content-encoding"].remove(encoding)
     if not headers["content-encoding"]:
         del headers["content-encoding"]
 
-    body = response["body"]["string"]
     # A body that the client already decoded fails to decompress as gzip or
     # deflate data, which have a header and a checksum. Brotli data has
     # neither, so some decoded bodies are also brotli data: b"3" decodes to b"".
