@@ -23,6 +23,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
     - An interaction hook that takes neither ``(request, response)`` nor ``(request, response, cassette)`` raises a ``TypeError`` that says so
     - An iterable request body with chunks of different types, e.g. bytes and ints, raises ``ValueError`` instead of being read wrongly
     - The ``body`` matcher no longer fails with ``UnboundLocalError`` on an empty ``bytearray`` body sent with ``Transfer-Encoding: chunked``
+    - ``ignore_hosts`` with a regular expression no longer fails on a request without a host
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
     - Fix a boto3 client that was used in a cassette sending its later requests, made with no cassette active, through that exited cassette on urllib3 2.x. Since 9.4.2 the cassette's connection goes back to botocore's pool once its response is read, and vcrpy didn't take it back out of botocore's pools when the cassette exited (#1122)
 
