@@ -15,6 +15,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
     - Fix non-ASCII response header values changing when recorded and played back with ``http.client``, ``urllib.request``, requests, urllib3 and httplib2, e.g. ``café`` sent as ISO-8859-1 came back as ``cafÃ©``, and a UTF-8 ``Content-Disposition`` filename got garbled twice. http.client decodes header bytes as ISO-8859-1, but vcrpy encoded the recorded values as UTF-8 when playing them back
     - Preserve blank form values when matching on ``body``, so an empty field no longer matches an omitted field or a different number of repeated values. Existing cassettes may need re-recording if they relied on these false matches - thanks @anticipate218
     - Remove cassette patches even when saving the cassette fails (#1119)
+    - vcrpy is typed: its public API is annotated, and it has a ``py.typed`` marker, so type checkers check code that uses it (#780). ``vcr.types`` has the types of hooks, matchers, serializers, persisters and options, e.g. ``Response`` for ``before_record_response`` hooks. It needs ``typing_extensions`` below Python 3.13
     - ``request.body = request.body`` no longer breaks a request with a file-like or iterator body. Assigning a body converts it as ``Request()`` does, so assigning bytes to a request with a file-like body gives it a bytes body, which it used to keep as a file
     - Saving a cassette no longer turns the response bodies of the cassette in memory into ``str``
     - ``Cassette(record_mode=...)`` checks the record mode, as ``VCR()`` does
