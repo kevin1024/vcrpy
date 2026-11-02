@@ -15,6 +15,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
     - Fix non-ASCII response header values changing when recorded and played back with ``http.client``, ``urllib.request``, requests, urllib3 and httplib2, e.g. ``café`` sent as ISO-8859-1 came back as ``cafÃ©``, and a UTF-8 ``Content-Disposition`` filename got garbled twice. http.client decodes header bytes as ISO-8859-1, but vcrpy encoded the recorded values as UTF-8 when playing them back
     - Preserve blank form values when matching on ``body``, so an empty field no longer matches an omitted field or a different number of repeated values. Existing cassettes may need re-recording if they relied on these false matches - thanks @anticipate218
     - Remove cassette patches even when saving the cassette fails (#1119)
+    - ``request.body = request.body`` no longer breaks a request with a file-like or iterator body. Assigning a body converts it as ``Request()`` does, so assigning bytes to a request with a file-like body gives it a bytes body, which it used to keep as a file
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
     - Fix a boto3 client that was used in a cassette sending its later requests, made with no cassette active, through that exited cassette on urllib3 2.x. Since 9.4.2 the cassette's connection goes back to botocore's pool once its response is read, and vcrpy didn't take it back out of botocore's pools when the cassette exited (#1122)
 
