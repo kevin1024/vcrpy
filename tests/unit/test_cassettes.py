@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 import yaml
 
+from vcr import use_cassette
 from vcr.cassette import Cassette
 from vcr.errors import (
     CannotOverwriteExistingCassetteException,
@@ -17,7 +18,7 @@ from vcr.errors import (
     UnhandledHTTPRequestError,
 )
 from vcr.patch import force_reset
-from vcr.persisters.filesystem import CassetteNotFoundError
+from vcr.persisters.filesystem import CassetteDecodeError, CassetteNotFoundError
 from vcr.request import Request
 from vcr.stubs import VCRHTTPSConnection
 
@@ -59,6 +60,41 @@ def test_cassette_load_invalid_encoding(tmpdir):
         fd.write(b"\xda")
     a_cassette = Cassette.load(path=str(a_file))
     assert len(a_cassette) == 0
+
+
+def test_cassette_load_invalid_encoding_is_not_overwritten(tmpdir):
+    a_file = tmpdir.join("invalid_encoding.yml")
+    with open(a_file, "wb") as fd:
+        fd.write(b"\xda")
+    original = a_file.read_binary()
+
+    a_cassette = Cassette.load(path=str(a_file))
+    a_cassette.append(
+        Request("GET", "http://example.com/new", None, {}),
+        {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"new"}},
+    )
+
+    with pytest.raises(CassetteDecodeError):
+        a_cassette._save()
+    assert a_file.read_binary() == original
+
+
+def test_use_cassette_does_not_overwrite_undecodable_file(tmpdir):
+    a_file = tmpdir.join("invalid_encoding.yml")
+    with open(a_file, "wb") as fd:
+        fd.write(b"\xda")
+    original = a_file.read_binary()
+
+    with (
+        pytest.raises(CassetteDecodeError),
+        use_cassette(str(a_file), record_mode="new_episodes") as cassette,
+    ):
+        cassette.append(
+            Request("GET", "http://example.com/new", None, {}),
+            {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"new"}},
+        )
+
+    assert a_file.read_binary() == original
 
 
 def test_cassette_load_invalid_encoding_logs_warning(tmpdir, caplog):
