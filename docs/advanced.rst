@@ -348,11 +348,13 @@ A few things to keep in mind:
 - The replacement is plain text, so a value that is encoded differently
   in part of the interaction (e.g. URL-encoded in a query string, or
   escaped in JSON) needs its own entry with that encoded form.
-- Some HTTP clients, like httpx, hand VCR.py compressed response bodies as
-  they were sent. These are stored compressed unless you also set
-  ``decode_compressed_response=True``, so a secret inside one isn't found.
-  aiohttp (by default) and urllib3 2 (also under requests) decompress them
-  first.
+- Response bodies are recorded as they were sent, still compressed when
+  the server sent a ``Content-Encoding``. The replacement still runs on
+  the decoded body, so a secret inside a gzip, deflate or brotli body is
+  found; when a replacement changes such a body, the cassette stores the
+  decoded body, without the ``Content-Encoding`` header. A body compressed
+  with an encoding VCR.py cannot decode is stored as sent, and a secret
+  inside one isn't found.
 - Choose placeholders and values that don't occur in the interactions by
   chance; very short values could replace unrelated text.
 
@@ -519,6 +521,13 @@ sensitive data from the response body:
 
     To filter only what's written to the cassette file, exactly once
     per interaction, use the save and load hooks below instead.
+
+The callback sees the decoded body of a compressed response, even
+though bodies are recorded as they were sent. If it leaves the body
+alone, the cassette keeps the compressed bytes and their
+``Content-Encoding`` header; if it changes the body, the changed,
+decoded body is stored, without that header. The save hooks below
+and ``filter_sensitive_data`` behave the same way.
 
 Save and load hooks
 ~~~~~~~~~~~~~~~~~~~

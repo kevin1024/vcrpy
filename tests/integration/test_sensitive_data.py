@@ -1,6 +1,7 @@
 """Check what a cassette actually stores, before any load hooks restore values."""
 
 import asyncio
+import gzip
 import json
 import socket
 
@@ -106,6 +107,58 @@ def test_response_hook_sees_decoded_gzip_on_urllib3_2(tmp_path, httpbin, client)
             with urllib3.PoolManager() as pool:
                 assert pool.request("GET", url, headers=headers, timeout=5, retries=False).status == 200
     check_saved(path, "yaml")
+
+
+@pytest.mark.parametrize("client", ["requests", "urllib3"])
+def test_sensitive_data_sees_decoded_gzip_without_decode_flag(tmp_path, httpbin, client):
+    # filter_sensitive_data runs in a save hook; without
+    # decode_compressed_response it must still find the value in a
+    # compressed body, now that bodies are recorded as received.
+    urllib3 = pytest.importorskip("urllib3", minversion="2")
+    if client == "requests":
+        requests = pytest.importorskip("requests")
+
+    path = tmp_path / "sensitive.yaml"
+    url = httpbin.url + "/gzip"
+    headers = {"X-Demo": MARKER}
+    recorder = vcr.VCR(filter_sensitive_data={PLACEHOLDER: MARKER})
+    with recorder.use_cassette(str(path)):
+        if client == "requests":
+            recorded = requests.get(url, headers=headers, timeout=5).json()
+        else:
+            with urllib3.PoolManager() as pool:
+                recorded = json.loads(pool.request("GET", url, headers=headers, retries=False).data)
+    check_saved(path, "yaml")
+    with recorder.use_cassette(str(path), record_mode="none"):
+        if client == "requests":
+            assert requests.get(url, headers=headers, timeout=5).json() == recorded
+        else:
+            with urllib3.PoolManager() as pool:
+                replayed = json.loads(pool.request("GET", url, headers=headers, retries=False).data)
+            assert replayed == recorded
+
+
+def test_response_hook_leaving_body_alone_keeps_raw_gzip(tmp_path, httpbin):
+    # A hook that does not change the body must not cost the raw
+    # recording: the cassette keeps the compressed bytes and header.
+    urllib3 = pytest.importorskip("urllib3", minversion="2")
+    seen = []
+
+    def peek(response):
+        seen.append(response["body"]["string"])
+        return response
+
+    path = tmp_path / "raw.yaml"
+    url = httpbin.url + "/gzip"
+    with vcr.use_cassette(str(path), before_record_response=peek), urllib3.PoolManager() as pool:
+        assert pool.request("GET", url, timeout=5, retries=False).status == 200
+    assert seen and seen[0].startswith(b"{")
+    with vcr.use_cassette(str(path), record_mode="none") as saved:
+        body = saved.responses[0]["body"]["string"]
+        headers = {name.lower(): values for name, values in saved.responses[0]["headers"].items()}
+    assert body[:2] == b"\x1f\x8b"
+    assert headers["content-encoding"] == ["gzip"]
+    assert gzip.decompress(body) == seen[0]
 
 
 @pytest.mark.parametrize("nested", [False, True])

@@ -10,7 +10,7 @@ import wrapt
 
 from ._handle_coroutine import handle_coroutine
 from .errors import MissingMetadataError, UnhandledHTTPRequestError
-from .filters import sensitive_data_hooks
+from .filters import sensitive_data_hooks, with_decoded_body
 from .matchers import get_matchers_results, method, requests_match, uri
 from .patch import patch_cassette, validate_skip_patchers
 from .persisters.filesystem import CassetteDecodeError, CassetteNotFoundError, FilesystemPersister
@@ -461,15 +461,26 @@ class Cassette:
         if self._before_save_interaction:
             interactions = []
             for request, response in zip(cassette_dict["requests"], cassette_dict["responses"], strict=True):
-                # Hooks get copies, so they can't change the interactions in memory.
-                interaction = _run_hooks(
-                    self._before_save_interaction,
-                    copy.deepcopy(request),
-                    copy.deepcopy(response),
-                    self,
-                )
-                if interaction is not None:
-                    interactions.append(interaction)
+                # Hooks get copies, so they can't change the interactions in memory,
+                # and a decoded body, so filter_sensitive_data still finds
+                # values in compressed responses (#1116).
+                saved_request = [copy.deepcopy(request)]
+
+                def run_hooks(response, saved_request=saved_request):
+                    interaction = _run_hooks(
+                        self._before_save_interaction,
+                        saved_request[0],
+                        response,
+                        self,
+                    )
+                    if interaction is None:
+                        return None
+                    saved_request[0], response = interaction
+                    return response
+
+                response = with_decoded_body(copy.deepcopy(response), run_hooks)
+                if response is not None:
+                    interactions.append((saved_request[0], response))
             cassette_dict = {
                 "requests": [request for request, _ in interactions],
                 "responses": [response for _, response in interactions],
