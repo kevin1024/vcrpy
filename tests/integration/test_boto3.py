@@ -102,3 +102,23 @@ def test_boto_hardcore_mode(tmpdir, iam_client, get_user):
         response = get_user(client=client)
         assert response["User"]["UserName"] == IAM_USER_NAME
         assert cass.all_played
+
+
+def test_boto3_connection_does_not_outlive_cassette(tmpdir, httpbin):
+    from botocore.config import Config
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=httpbin.url,
+        region_name="us-east-1",
+        aws_access_key_id="testing",
+        aws_secret_access_key="testing",
+        config=Config(s3={"addressing_style": "path"}),
+    )
+    with vcr.use_cassette(str(tmpdir.join("boto3-pool.yaml"))) as cassette:
+        client.get_object(Bucket="anything", Key="k")["Body"].read()
+    assert len(cassette.data) == 1
+
+    # No cassette is active, so this request must not reach the exited one (#1122).
+    client.get_object(Bucket="anything", Key="other")["Body"].read()
+    assert len(cassette.data) == 1

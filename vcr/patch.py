@@ -267,19 +267,33 @@ class CassettePatcherBuilder:
             return ()
         return self._urllib3_patchers(cpool, conn, requests_stubs)
 
-    @_build_patchers_from_mock_triples_decorator
     def _boto3(self):
         try:
             # botocore using awsrequest
             import botocore.awsrequest as cpool
         except ImportError:  # pragma: no cover
-            pass
-        else:
-            from .stubs import boto3_stubs
+            return ()
+        from .stubs import boto3_stubs
 
-            log.debug("Patching boto3 cpool with %s", cpool)
-            yield cpool.AWSHTTPConnectionPool, "ConnectionCls", boto3_stubs.VCRRequestsHTTPConnection
-            yield cpool.AWSHTTPSConnectionPool, "ConnectionCls", boto3_stubs.VCRRequestsHTTPSConnection
+        log.debug("Patching boto3 cpool with %s", cpool)
+        mock_triples = ()
+        connection_removers = []
+        for pool_class, stub in (
+            (cpool.AWSHTTPConnectionPool, boto3_stubs.VCRRequestsHTTPConnection),
+            (cpool.AWSHTTPSConnectionPool, boto3_stubs.VCRRequestsHTTPSConnection),
+        ):
+            # Take the cassette's connections back out of botocore's pools when it
+            # exits, or a client keeps using them afterwards (#1122).
+            connection_remover = ConnectionRemover(self._get_cassette_subclass(stub))
+            connection_removers.append(connection_remover)
+            mock_triples += (
+                (pool_class, "ConnectionCls", stub),
+                (pool_class, "_new_conn", self._patched_new_conn(pool_class, connection_remover)),
+            )
+        return itertools.chain(
+            self._build_patchers_from_mock_triples(mock_triples),
+            connection_removers,
+        )
 
     def _patched_get_conn(self, connection_pool_class, connection_class_getter):
         get_conn = connection_pool_class._get_conn
