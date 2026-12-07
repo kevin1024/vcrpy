@@ -272,6 +272,52 @@ def test_reading_the_body_returns_the_connection(tmpdir, httpbin, record_mode, r
 
 
 @pytest.mark.parametrize("record_mode", ["all", "none"])
+@pytest.mark.parametrize("finish", ["close", "read1", "readline", "readlines", "readinto"])
+def test_finishing_the_body_another_way_returns_the_connection(tmpdir, httpbin, record_mode, finish):
+    # Like test_reading_the_body_returns_the_connection, but the body is
+    # finished by closing the response or by another read method. Before
+    # this fix only read() (and stream(), which calls it) returned the
+    # connection; close() and the other reads left a blocking pool empty (#949).
+    path = str(tmpdir.join("finish_body.yaml"))
+    urls = [f"{httpbin.url}/get?request={number}" for number in range(2)]
+    with vcr.use_cassette(path), urllib3.PoolManager() as manager:
+        for url in urls:
+            assert manager.request("GET", url).status == 200
+
+    with (
+        vcr.use_cassette(path, record_mode=record_mode) as cassette,
+        urllib3.PoolManager(maxsize=1, block=True) as manager,
+    ):
+        if not isinstance(manager.connection_from_url(httpbin.url).pool, queue.LifoQueue):
+            pytest.skip("checks urllib3's pool of idle connections")
+        for url in urls:
+            response = manager.request(
+                "GET",
+                url,
+                preload_content=False,
+                pool_timeout=0.1,
+                timeout=2,
+                retries=False,
+            )
+            if finish == "close":
+                response.close()
+            elif finish == "read1":
+                response.read1()
+            elif finish == "readline":
+                # One readline() only reads one line of httpbin's
+                # pretty-printed JSON, so read lines until EOF.
+                while response.readline():
+                    pass
+            elif finish == "readlines":
+                response.readlines()
+            elif finish == "readinto":
+                response.readinto(bytearray(65536))
+            assert response.status == 200
+
+        assert cassette.play_count == (2 if record_mode == "none" else 0)
+
+
+@pytest.mark.parametrize("record_mode", ["all", "none"])
 @pytest.mark.parametrize("finish", ["read", "stream", "release_conn"])
 def test_finishing_a_response_after_its_cassette(tmpdir, httpbin, record_mode, finish):
     # The cassette's connection mustn't go back into the pool once the cassette has exited.

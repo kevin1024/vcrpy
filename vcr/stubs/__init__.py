@@ -118,19 +118,35 @@ class VCRHTTPResponse(HTTPResponse):
         return data
 
     def read1(self, *args, **kwargs):
-        return self._content.read1(*args, **kwargs)
+        data = self._content.read1(*args, **kwargs)
+        if self._content.tell() == len(self.recorded_response["body"]["string"]):
+            # Same as read(): the body is fully consumed (#949).
+            self.release_conn()
+        return data
 
     def readall(self):
         return self._content.readall()
 
     def readinto(self, *args, **kwargs):
-        return self._content.readinto(*args, **kwargs)
+        data = self._content.readinto(*args, **kwargs)
+        if self._content.tell() == len(self.recorded_response["body"]["string"]):
+            # Same as read(): the body is fully consumed (#949).
+            self.release_conn()
+        return data
 
     def readline(self, *args, **kwargs):
-        return self._content.readline(*args, **kwargs)
+        data = self._content.readline(*args, **kwargs)
+        if self._content.tell() == len(self.recorded_response["body"]["string"]):
+            # Same as read(): the body is fully consumed (#949).
+            self.release_conn()
+        return data
 
     def readlines(self, *args, **kwargs):
-        return self._content.readlines(*args, **kwargs)
+        data = self._content.readlines(*args, **kwargs)
+        if self._content.tell() == len(self.recorded_response["body"]["string"]):
+            # Same as read(): the body is fully consumed (#949).
+            self.release_conn()
+        return data
 
     def seekable(self):
         return self._content.seekable()
@@ -145,6 +161,11 @@ class VCRHTTPResponse(HTTPResponse):
         return self._content.seek(*args, **kwargs)
 
     def close(self):
+        # urllib3 returns the connection to its pool when the response is
+        # closed, even if the body was never read (#949). release_conn() is
+        # a no-op if the body was already fully read, so this is safe to
+        # call after read() too.
+        self.release_conn()
         self._closed = True
         return True
 
