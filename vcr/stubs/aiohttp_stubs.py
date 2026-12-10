@@ -5,6 +5,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from http.cookies import CookieError, Morsel, SimpleCookie
 from types import SimpleNamespace
@@ -27,6 +28,9 @@ from vcr.request import Request
 from vcr.util import _is_async_iterator, _join_body_chunks
 
 log = logging.getLogger(__name__)
+
+# The characters surrogateescape decodes the bytes 0x80-0xFF of invalid UTF-8 to
+_ESCAPED_BYTE = re.compile("[\udc80-\udcff]")
 
 # aiohttp 3.14 made ``stream_writer`` a required ClientResponse argument and,
 # when ``writer`` is None, reads ``stream_writer.output_size``. A replayed
@@ -217,12 +221,31 @@ async def record_response(cassette, vcr_request, response):
             response.content = MockStream(body["string"])
 
     vcr_response = {
-        "status": {"code": response.status, "message": response.reason},
-        "headers": _serialize_headers(response.headers),
+        "status": {"code": response.status, "message": _recordable(response.reason)},
+        "headers": _serialize_response_headers(response.headers),
         "body": body,
     }
 
     cassette.append(vcr_request, vcr_response)
+
+
+def _recordable(value):
+    # aiohttp decodes header bytes that aren't UTF-8 with "surrogateescape",
+    # e.g. "caf\xe9" sent as ISO-8859-1 becomes "caf\udce9". Lone surrogates
+    # can't be saved in a YAML cassette (and break other libraries reading a
+    # JSON one), so record each escaped byte as its ISO-8859-1 character.
+    # The rest of the value is kept as it is, so before_record_response and
+    # filters still see (and can replace) it unchanged.
+    if value is None:
+        return value
+    return _ESCAPED_BYTE.sub(lambda match: chr(ord(match.group()) - 0xDC00), value)
+
+
+def _serialize_response_headers(headers):
+    serialized_headers = _serialize_headers(headers)
+    for values in serialized_headers.values():
+        values[:] = [_recordable(value) for value in values]
+    return serialized_headers
 
 
 async def record_responses(cassette, vcr_request, response):

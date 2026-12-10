@@ -5,6 +5,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
 
 -  Unreleased
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
+    - Fix aiohttp cassettes failing to save with ``UnicodeEncodeError: 'utf-8' codec can't encode character '\udce9' ... surrogates not allowed`` when a response has a header value or reason phrase that isn't UTF-8, e.g. ``café`` sent as ISO-8859-1. aiohttp decodes such bytes with ``surrogateescape``, which YAML can't store, so each such byte is now recorded as its ISO-8859-1 character, in YAML and JSON cassettes alike. When played back with aiohttp, the value is ``café`` instead of ``caf\udce9``, and ``raw_headers`` hold its UTF-8 encoding rather than the original bytes
 
 -  9.4.2
     - Fix urllib3 pools with ``block=True``, e.g. a requests session with ``HTTPAdapter(pool_block=True)``, waiting forever for a free connection in a cassette, or when used before, after or across cassettes. A response now returns its connection to the pool once its body has been read, as in urllib3, and vcrpy keeps a pool's free slots when it takes connections out of it as a cassette starts or stops using the pool. A response finished after its cassette has exited gives back only the slot, not the cassette's connection (#949) - thanks @nk-batman21
