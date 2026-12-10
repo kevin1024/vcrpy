@@ -382,6 +382,29 @@ def test_aiohttp_test_client_json(aiohttp_client, tmpdir):
     assert cassette.play_count == 1
 
 
+@pytest.mark.parametrize(
+    ("url", "method", "expected"),
+    [("/latin1", "text", "caf\u00e9"), ("/json/utf16", "json", {"name": "caf\u00e9"})],
+)
+def test_aiohttp_test_client_charset(aiohttp_client, tmpdir, url, method, expected):
+    # text() and json() decode with the charset of the response's Content-Type,
+    # both when recording and when playing back.
+    loop = asyncio.get_event_loop()
+    client = loop.run_until_complete(aiohttp_client(aiohttp_app()))
+
+    response = loop.run_until_complete(client.get(url))
+    assert loop.run_until_complete(getattr(response, method)()) == expected
+
+    with vcr.use_cassette(str(tmpdir.join("charset.yaml"))):
+        response = loop.run_until_complete(client.get(url))
+        assert loop.run_until_complete(getattr(response, method)()) == expected
+
+    with vcr.use_cassette(str(tmpdir.join("charset.yaml"))) as cassette:
+        response = loop.run_until_complete(client.get(url))
+        assert loop.run_until_complete(getattr(response, method)()) == expected
+        assert cassette.play_count == 1
+
+
 def test_aiohttp_test_client_long_line(aiohttp_client, tmpdir):
     # Clients such as google-genai raise ``read_bufsize`` to read long lines of
     # server-sent events. Recorded and replayed bodies must not refuse them.
