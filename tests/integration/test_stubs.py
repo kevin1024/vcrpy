@@ -51,6 +51,30 @@ def test_multiple_headers(tmpdir, httpbin):
     assert outside == inside
 
 
+def _non_ascii_header_values(httpbin):
+    # "café" sent as ISO-8859-1 and as UTF-8 bytes; http.client decodes both
+    # as ISO-8859-1.
+    conn = httplib.HTTPConnection(httpbin.host, httpbin.port)
+    conn.request("GET", "/response-headers?X-Latin=caf%C3%A9&X-Utf8=caf%C3%83%C2%A9")
+    r = conn.getresponse()
+    r.read()
+    return r.getheader("X-Latin"), r.getheader("X-Utf8")
+
+
+def test_non_ascii_header_values(tmpdir, httpbin):
+    testfile = str(tmpdir.join("non_ascii_headers.yaml"))
+    outside = _non_ascii_header_values(httpbin)
+    assert outside == ("caf\xe9", "caf\xc3\xa9")
+
+    with vcr.use_cassette(testfile):
+        recorded = _non_ascii_header_values(httpbin)
+
+    with vcr.use_cassette(testfile, record_mode=vcr.mode.NONE):
+        played = _non_ascii_header_values(httpbin)
+
+    assert outside == recorded == played
+
+
 def test_original_decoded_response_is_not_modified(tmpdir, httpbin):
     testfile = str(tmpdir.join("decoded_response.yml"))
     host, port = httpbin.host, httpbin.port

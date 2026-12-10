@@ -53,8 +53,20 @@ def parse_headers(header_list):
     header_string = b""
     for key, values in header_list.items():
         for v in values:
-            header_string += key.encode("utf-8") + b":" + v.encode("utf-8") + b"\r\n"
+            header_string += _encode_header(key) + b":" + _encode_header(v) + b"\r\n"
     return compat.get_httpmessage(header_string)
+
+
+def _encode_header(text):
+    # http.client decodes header bytes as ISO-8859-1, so that is what the
+    # recorded strings are; encoding them the same way gives the client back
+    # the exact value it got from the server. A string that can't be encoded
+    # that way didn't come from http.client (e.g. a cassette recorded with
+    # another library or written by hand), so keep encoding it as UTF-8.
+    try:
+        return text.encode("iso-8859-1")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
 
 
 def serialize_headers(response):
