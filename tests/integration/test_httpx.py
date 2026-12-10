@@ -163,6 +163,22 @@ def test_case_insensitive_headers(tmpdir, httpbin, do_request):
         assert cassette.play_count == 1
 
 
+def test_non_ascii_header_values(tmpdir, httpbin, do_request):
+    # "café" sent as ISO-8859-1 and as UTF-8 bytes
+    url = httpbin.url + "/response-headers?X-Latin=caf%C3%A9&X-Utf8=caf%C3%83%C2%A9"
+    outside = do_request()("GET", url).headers
+
+    with vcr.use_cassette(str(tmpdir.join("non_ascii_headers.yaml"))):
+        recorded = do_request()("GET", url).headers
+
+    with vcr.use_cassette(str(tmpdir.join("non_ascii_headers.yaml"))) as cassette:
+        played = do_request()("GET", url).headers
+        assert cassette.play_count == 1
+
+    for name in ("X-Latin", "X-Utf8"):
+        assert outside[name] == recorded[name] == played[name]
+
+
 def test_content(tmpdir, httpbin, do_request):
     url = httpbin.url
 

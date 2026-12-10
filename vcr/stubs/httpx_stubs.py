@@ -45,9 +45,19 @@ def _serialize_response(real_response, real_response_content):
 def _deserialize_headers(headers):
     """
     httpx accepts headers as list of tuples of header key and value.
+
+    The values are recorded as the strings httpx decoded them to, which aren't
+    always ASCII. httpx encodes ``str`` values as ASCII, so pass them as UTF-8
+    bytes instead: httpx decodes those as UTF-8, giving back the same strings.
     """
 
-    return [(name, value) for name, values in headers.items() for value in values]
+    return [(name, _encode_header_value(value)) for name, values in headers.items() for value in values]
+
+
+def _encode_header_value(value):
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogateescape")
+    return value
 
 
 def _deserialize_response(vcr_response, httpx):

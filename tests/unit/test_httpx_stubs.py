@@ -34,3 +34,21 @@ def test_deserialize_response_without_a_reason_phrase(message):
 
     assert response.status_code == 200
     assert response.reason_phrase == "OK"
+
+
+def test_deserialize_response_with_non_ascii_header_values():
+    """httpx decodes header values that aren't ASCII as UTF-8 (or ISO-8859-1),
+    and those strings are what gets recorded. Playing them back must give the
+    same strings, not crash with ``UnicodeEncodeError``."""
+    cassette_response = _cassette_response("OK")
+    disposition = 'attachment; filename="caf\u00e9 \u65e5\u672c.txt"'
+    cassette_response["headers"]["Content-Disposition"] = [disposition]
+    cassette_response["headers"]["X-Multi"] = ["a", "\u00e9"]
+    cassette_response["headers"]["X-Bytes"] = [b"raw"]
+
+    response = _deserialize_response(cassette_response, httpx)
+
+    assert response.headers["Content-Disposition"] == disposition
+    assert response.headers.get_list("X-Multi") == ["a", "\u00e9"]
+    assert response.headers["X-Bytes"] == "raw"
+    assert response.headers["Content-Type"] == "text/plain"
