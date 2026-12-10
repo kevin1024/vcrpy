@@ -35,11 +35,14 @@ def _serialize_headers(real_response):
 
 
 def _serialize_response(real_response, real_response_content):
-    return {
+    response = {
         "status": {"code": real_response.status_code, "message": real_response.reason_phrase},
         "headers": _serialize_headers(real_response),
         "body": {"string": real_response_content},
     }
+    if "http_version" in real_response.extensions:
+        response["http_version"] = real_response.http_version
+    return response
 
 
 def _deserialize_headers(headers):
@@ -51,6 +54,10 @@ def _deserialize_headers(headers):
 
 
 def _deserialize_response(vcr_response, httpx):
+    extensions = {}
+    if http_version := vcr_response.get("http_version"):
+        extensions["http_version"] = http_version.encode("ascii")
+
     # Cassette format generated for HTTPX requests by older versions of
     # vcrpy. We restructure the content to resemble what a regular
     # cassette looks like.
@@ -64,13 +71,13 @@ def _deserialize_response(vcr_response, httpx):
                 },
             ),
         )
-        extensions = None
     else:
         # Cassettes recorded before 8.2.0 have no reason phrase. Leave
-        # extensions unset for those, as the httpcore stub that recorded them
+        # the phrase unset for those, as the httpcore stub that recorded them
         # did, so httpx derives the phrase from the status code.
         message = vcr_response["status"]["message"]
-        extensions = {"reason_phrase": message.encode("ascii")} if message else None
+        if message:
+            extensions["reason_phrase"] = message.encode("ascii")
 
     return httpx.Response(
         vcr_response["status"]["code"],
