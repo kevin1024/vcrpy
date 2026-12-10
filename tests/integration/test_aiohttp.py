@@ -123,6 +123,22 @@ def test_text(tmpdir, httpbin):
 
 
 @pytest.mark.online
+def test_non_utf8_header_values(tmpdir, httpbin):
+    # "café" sent as ISO-8859-1, which aiohttp decodes to "caf\udce9"
+    url = httpbin.url + "/response-headers?X-Latin=caf%C3%A9"
+    cassette_path = str(tmpdir.join("non_utf8_headers.yaml"))
+
+    with vcr.use_cassette(cassette_path):
+        response, _ = get(url)
+        assert response.headers["X-Latin"] == "caf\udce9"
+
+    with vcr.use_cassette(cassette_path) as cassette:
+        response, _ = get(url)
+        assert response.headers["X-Latin"] == "caf\xe9"
+        assert cassette.play_count == 1
+
+
+@pytest.mark.online
 def test_json(tmpdir, httpbin):
     url = httpbin.url + "/json"
     headers = {"Content-Type": "application/json"}
@@ -781,3 +797,13 @@ def test_ignore_localhost_does_not_read_response_body(tmpdir, httpbin):
         body = asyncio.run(run())
         assert json.loads(body)["url"].endswith("/get")
         assert len(cass) == 0
+
+
+def test_recorded_header_values_keep_valid_utf8():
+    from vcr.stubs.aiohttp_stubs import _recordable
+
+    # Only the bytes that weren't valid UTF-8 change, so before_record_response
+    # hooks and filters still see the rest of the value as it was.
+    assert _recordable("sécret-\udce9") == "sécret-é"
+    assert _recordable("plain") == "plain"
+    assert _recordable(None) is None
