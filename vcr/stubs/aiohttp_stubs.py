@@ -82,14 +82,20 @@ class MockClientResponse(ClientResponse):
             **extra,
         )
 
-    async def json(self, *, encoding="utf-8", loads=json.loads, **kwargs):
+    async def json(self, *, encoding=None, loads=json.loads, **kwargs):
         stripped = self._body.strip()
         if not stripped:
             return None
 
+        if encoding is None:
+            encoding = self.get_encoding()
         return loads(stripped.decode(encoding))
 
-    async def text(self, encoding="utf-8", errors="strict"):
+    async def text(self, encoding=None, errors="strict"):
+        # Like aiohttp, decode with the charset of the Content-Type header,
+        # and fall back to UTF-8.
+        if encoding is None:
+            encoding = self.get_encoding()
         return self._body.decode(encoding, errors=errors)
 
     async def read(self):
