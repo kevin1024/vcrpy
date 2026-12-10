@@ -5,6 +5,7 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
 
 -  Unreleased
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
+    - Fix non-ASCII response header values changing when recorded and played back with ``http.client``, ``urllib.request``, requests, urllib3 and httplib2, e.g. ``café`` sent as ISO-8859-1 came back as ``cafÃ©``, and a UTF-8 ``Content-Disposition`` filename got garbled twice. http.client decodes header bytes as ISO-8859-1, but vcrpy encoded the recorded values as UTF-8 when playing them back
 
 -  9.4.2
     - Fix urllib3 pools with ``block=True``, e.g. a requests session with ``HTTPAdapter(pool_block=True)``, waiting forever for a free connection in a cassette, or when used before, after or across cassettes. A response now returns its connection to the pool once its body has been read, as in urllib3, and vcrpy keeps a pool's free slots when it takes connections out of it as a cassette starts or stops using the pool. A response finished after its cassette has exited gives back only the slot, not the cassette's connection (#949) - thanks @nk-batman21
