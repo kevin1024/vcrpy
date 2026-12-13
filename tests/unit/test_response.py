@@ -1,5 +1,7 @@
 import io
 
+import pytest
+
 from vcr.stubs import VCRHTTPResponse
 
 
@@ -14,6 +16,104 @@ def test_replayed_response_can_release_connection():
 
     assert response.read() == b"recorded body"
     assert response.release_conn() is None
+
+
+class _FakePool:
+    """Stand-in for a urllib3 connection pool, recording returned connections."""
+
+    def __init__(self):
+        self.put_back = []
+
+    def _put_conn(self, conn):
+        self.put_back.append(conn)
+
+
+def _response_with_pool(body=b"recorded body"):
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {},
+            "body": {"string": body},
+        },
+    )
+    pool = _FakePool()
+    connection = object()
+    response._pool = pool
+    response._connection = connection
+    return response, pool, connection
+
+
+def test_close_returns_connection_to_pool_without_reading():
+    # A response closed without reading its body must still give its pooled
+    # connection back (#949): with a blocking pool, the next request would
+    # otherwise wait forever for a free slot.
+    response, pool, connection = _response_with_pool()
+    assert response.close() is True
+    assert response.closed is True
+    assert pool.put_back == [connection]
+    assert response._connection is None
+
+
+def test_read1_returns_connection_when_body_fully_read():
+    response, pool, connection = _response_with_pool()
+    assert response.read1() == b"recorded body"
+    assert pool.put_back == [connection]
+    assert response._connection is None
+
+
+@pytest.mark.parametrize("method", ["readline", "readlines"])
+def test_line_reads_return_connection_when_body_fully_read(method):
+    response, pool, connection = _response_with_pool(b"line one\nline two\n")
+    if method == "readline":
+        # readline() only reads one line, so read until EOF.
+        data = b""
+        while True:
+            chunk = response.readline()
+            if not chunk:
+                break
+            data += chunk
+        assert data == b"line one\nline two\n"
+    else:
+        assert response.readlines() == [b"line one\n", b"line two\n"]
+    assert pool.put_back == [connection]
+    assert response._connection is None
+
+
+def test_readinto_returns_connection_when_body_fully_read():
+    response, pool, connection = _response_with_pool()
+    buf = bytearray(len(b"recorded body"))
+    assert response.readinto(buf) == len(b"recorded body")
+    assert bytes(buf) == b"recorded body"
+    assert pool.put_back == [connection]
+    assert response._connection is None
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        lambda response: response.read(5),
+        lambda response: response.read1(5),
+        lambda response: response.readline(),
+        lambda response: response.readinto(bytearray(5)),
+    ],
+)
+def test_partial_read_does_not_return_connection(consume):
+    # Only a fully consumed body gives the connection back; a partial read
+    # must keep it leased. The body has a newline so readline() stops early.
+    response, pool, _ = _response_with_pool(b"line one\nline two\n")
+    consume(response)
+    assert pool.put_back == []
+
+
+def test_close_after_full_read_returns_connection_once():
+    # release_conn() is idempotent: reading the body to the end and then
+    # closing must not put the connection back twice.
+    response, pool, connection = _response_with_pool()
+    assert response.read() == b"recorded body"
+    assert pool.put_back == [connection]
+    response.close()
+    assert pool.put_back == [connection]
+    assert response._connection is None
 
 
 def test_response_should_have_headers_field():
