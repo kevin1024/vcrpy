@@ -5,12 +5,14 @@
 import json
 import queue
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import pytest
 import pytest_httpbin
 
 import vcr
+from vcr.errors import CannotOverwriteExistingCassetteException
 from vcr.patch import force_reset
 from vcr.stubs import VCRHTTPResponse
 from vcr.stubs.urllib3_stubs import VCRRequestsHTTPSConnection
@@ -184,6 +186,50 @@ def test_urllib3_force_reset():
         assert conn.HTTPConnection is first_cassette_HTTPConnection
         assert conn.HTTPSConnection is first_cassette_HTTPSConnection
         assert conn.VerifiedHTTPSConnection is first_cassette_VerifiedHTTPSConnection
+
+
+def test_force_reset_only_bypasses_pool_requests_on_the_calling_thread(tmp_path, httpbin):
+    def get():
+        return pool.request("GET", httpbin.url, retries=False, timeout=3, pool_timeout=2)
+
+    with (
+        urllib3.PoolManager(maxsize=1, block=True) as pool,
+        ThreadPoolExecutor(max_workers=1) as worker,
+        vcr.use_cassette(str(tmp_path / "empty.yaml"), record_mode="none"),
+    ):
+        with force_reset():
+            assert get().status == 200
+            with pytest.raises(CannotOverwriteExistingCassetteException):
+                worker.submit(get).result(timeout=5)
+        with pytest.raises(CannotOverwriteExistingCassetteException):
+            get()
+
+
+def test_force_reset_bypasses_a_cached_cassette_connection(tmp_path, httpbin):
+    with (
+        urllib3.PoolManager(maxsize=1, block=True) as pool,
+        vcr.use_cassette(str(tmp_path / "record.yaml")) as cassette,
+    ):
+        pool.request("GET", httpbin.url, pool_timeout=2)
+        with force_reset():
+            assert pool.request("GET", httpbin.url + "/get", pool_timeout=2).status == 200
+        assert len(cassette) == 1
+        pool.request("GET", httpbin.url + "/get", pool_timeout=2)
+        assert len(cassette) == 2
+
+
+def test_nested_force_reset_keeps_inner_cassette_active(tmp_path):
+    pool = urllib3.HTTPSConnectionPool
+    original = pool.ConnectionCls
+    with vcr.use_cassette(str(tmp_path / "outer.yaml")) as outer:
+        with force_reset():
+            with force_reset():
+                assert pool.ConnectionCls is original
+            with vcr.use_cassette(str(tmp_path / "inner.yaml")) as inner:
+                assert pool.ConnectionCls.cassette is inner
+            assert pool.ConnectionCls is original
+        assert pool.ConnectionCls.cassette is outer
+    assert pool.ConnectionCls is original
 
 
 def test_repeated_headers(tmpdir, httpbin_both, verify_pool_mgr):

@@ -6,17 +6,20 @@ import http.client as httplib
 import itertools
 import logging
 import queue
+import threading
 from unittest import mock
 
-from .stubs import VCRHTTPConnection, VCRHTTPSConnection
+from .stubs import VCRConnection, VCRHTTPConnection, VCRHTTPSConnection
 
 log = logging.getLogger(__name__)
 # Save some of the original types for the purposes of unpatching
 _HTTPConnection = httplib.HTTPConnection
 _HTTPSConnection = httplib.HTTPSConnection
+_pool_connections = {}
 
 # Try to save the original types for boto3
 try:
+    from botocore import awsrequest
     from botocore.awsrequest import AWSHTTPConnection, AWSHTTPSConnection
 except ImportError as e:
     try:
@@ -30,7 +33,9 @@ except ImportError as e:
         ) from e
 else:
     _Boto3VerifiedHTTPSConnection = AWSHTTPSConnection
-    _cpoolBoto3HTTPConnection = AWSHTTPConnection
+    if hasattr(awsrequest, "AWSHTTPConnectionPool"):
+        _pool_connections[awsrequest.AWSHTTPConnectionPool] = AWSHTTPConnection
+        _pool_connections[awsrequest.AWSHTTPSConnectionPool] = AWSHTTPSConnection
     _cpoolBoto3HTTPSConnection = AWSHTTPSConnection
 
 cpool = None
@@ -45,6 +50,8 @@ else:
     _VerifiedHTTPSConnection = conn.VerifiedHTTPSConnection
     _connHTTPConnection = conn.HTTPConnection
     _connHTTPSConnection = conn.HTTPSConnection
+    _pool_connections[cpool.HTTPConnectionPool] = _connHTTPConnection
+    _pool_connections[cpool.HTTPSConnectionPool] = _connHTTPSConnection
 
 # Try to save the original types for requests
 try:
@@ -168,6 +175,25 @@ def validate_skip_patchers(skip_patchers):
     return skip_patchers
 
 
+class _PoolConnection:
+    """Resolve ConnectionCls for this cassette and the thread using the pool."""
+
+    def __init__(self, stub, original):
+        self.stub = stub
+        self.original = original
+        self._state = threading.local()
+
+    def __get__(self, instance, owner):
+        return self.original if getattr(self._state, "resets", None) else self.stub
+
+    def reset(self, stack):
+        # Keep the originating thread's state even if a different thread's
+        # garbage collector closes an abandoned force_reset() generator.
+        resets = vars(self._state).setdefault("resets", [])
+        resets.append(None)
+        stack.callback(resets.pop)
+
+
 class CassettePatcherBuilder:
     def _build_patchers_from_mock_triples_decorator(function):
         @functools.wraps(function)
@@ -208,11 +234,10 @@ class CassettePatcherBuilder:
         if not hasattr(obj, patched_attribute):
             return
 
-        return mock.patch.object(
-            obj,
-            patched_attribute,
-            self._recursively_apply_get_cassette_subclass(replacement_class),
-        )
+        replacement = self._recursively_apply_get_cassette_subclass(replacement_class)
+        if patched_attribute == "ConnectionCls" and isinstance(obj, type) and obj in _pool_connections:
+            replacement = _PoolConnection(replacement, _pool_connections[obj])
+        return mock.patch.object(obj, patched_attribute, replacement)
 
     def _recursively_apply_get_cassette_subclass(self, replacement_dict_or_obj):
         """One of the subtleties of this class is that it does not directly
@@ -310,11 +335,18 @@ class CassettePatcherBuilder:
             # used connections (which might actually be of a different
             # class) around. This while loop will terminate because
             # eventually the pool will run out of connections.
-            while not isinstance(connection, connection_class):
+            # A cached stub is also an instance of its real base class.
+            # During force_reset() we need a real connection even in that case.
+            while not isinstance(connection, connection_class) or (
+                isinstance(connection, VCRConnection) and not issubclass(connection_class, VCRConnection)
+            ):
                 if isinstance(pool.pool, queue.Queue):
                     # Drop it but keep its slot, or a blocking pool runs out of them (#949).
                     connection.close()
                     pool._put_conn(None)
+                elif hasattr(pool.pool, "kill_cursor"):
+                    # urllib3-future holds the borrowed connection in a per-thread cursor.
+                    pool.pool.kill_cursor()
                 connection = get_conn(pool, timeout, **kwargs)
             return connection
 
@@ -645,16 +677,12 @@ def reset_patchers():
 
     try:
         import urllib3.connection as conn
-        import urllib3.connectionpool as cpool
     except ImportError:  # pragma: no cover
         pass
     else:
         yield mock.patch.object(conn, "VerifiedHTTPSConnection", _VerifiedHTTPSConnection)
         yield mock.patch.object(conn, "HTTPConnection", _connHTTPConnection)
         yield mock.patch.object(conn, "HTTPSConnection", _connHTTPSConnection)
-        if hasattr(cpool.HTTPConnectionPool, "ConnectionCls"):
-            yield mock.patch.object(cpool.HTTPConnectionPool, "ConnectionCls", _connHTTPConnection)
-            yield mock.patch.object(cpool.HTTPSConnectionPool, "ConnectionCls", _connHTTPSConnection)
 
     try:
         # unpatch botocore with awsrequest
@@ -662,10 +690,6 @@ def reset_patchers():
     except ImportError:  # pragma: no cover
         pass
     else:
-        if hasattr(cpool.AWSHTTPConnectionPool, "ConnectionCls"):
-            yield mock.patch.object(cpool.AWSHTTPConnectionPool, "ConnectionCls", _cpoolBoto3HTTPConnection)
-            yield mock.patch.object(cpool.AWSHTTPSConnectionPool, "ConnectionCls", _cpoolBoto3HTTPSConnection)
-
         if hasattr(cpool, "AWSHTTPSConnection"):
             yield mock.patch.object(cpool, "AWSHTTPSConnection", _cpoolBoto3HTTPSConnection)
 
@@ -792,8 +816,16 @@ def _undo_reset(patcher, target, attribute, reset_to):
 
 @contextlib.contextmanager
 def force_reset():
-    """Temporarily put back the real classes a cassette replaced."""
+    """Temporarily put back the real classes a cassette replaced.
+
+    urllib3 and botocore pools select the real class only on this thread.
+    Other module-level patches are still reset process-wide.
+    """
     with contextlib.ExitStack() as exit_stack:
+        for pool in _pool_connections:
+            connection = vars(pool).get("ConnectionCls")
+            if isinstance(connection, _PoolConnection):
+                connection.reset(exit_stack)
         for patcher in reset_patchers():
             patcher.__enter__()
             target, attribute = patcher.target, patcher.attribute
