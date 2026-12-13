@@ -56,6 +56,35 @@ Backwards compatible properties:
 -  ``url``: The ``uri`` alias
 -  ``protocol``: The ``scheme`` alias
 
+Sharing a cassette between threads
+----------------------------------
+
+If your code uses a thread pool, open the cassette before starting the
+workers and wait for them to finish before closing it. For example:
+
+.. code:: python
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+    import vcr
+
+    urls = ["https://example.com/?id=1", "https://example.com/?id=2"]
+    with vcr.use_cassette("requests.yaml"):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(requests.get, urls))
+
+If several requests match the same interaction, any one of the workers
+can get that response. Include enough information in your matchers to
+distinguish the requests if it matters which worker gets which response.
+
+VCR patches HTTP libraries for the whole process. Opening a second
+cassette in another thread can send requests from both threads to that
+cassette. Use separate processes if you need independent cassettes at
+the same time. Also avoid mixing HTTP libraries across threads. For
+example, while urllib3 makes a real request, VCR temporarily removes
+the patches on ``http.client`` and HTTPX.
+
 Register your own serializer
 ----------------------------
 

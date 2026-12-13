@@ -4,6 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - Fix threads sharing a cassette losing track of how many times a response was played, or playing the same response twice. Also fix overlapping HTTPS requests with urllib3 1.26 (#849)
     - Keep urllib3 and botocore pools on other threads using the cassette during ``force_reset()``. The calling thread can still make real requests, even if the pool has a cached cassette connection (#1052) - thanks @yeion7
     - Fix a blocking urllib3 pool staying empty after a replayed response is closed without reading it, or fully read with ``read1()``, ``readline()``, ``readlines()`` or ``readinto()``. Only ``read()`` (and ``stream()``, which calls it) returned the connection to the pool (#949)
     - Preserve blank-valued query parameters when matching and filtering requests.

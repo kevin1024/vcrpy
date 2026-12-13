@@ -220,6 +220,7 @@ class CassettePatcherBuilder:
             ("httpx2", self._httpx2),
         )
         return itertools.chain(
+            (mock.patch.object(_ModuleReset, "current", _ModuleReset()),),
             *(builder() for name, builder in groups if name not in skip),
             self._build_patchers_from_mock_triples(self._cassette.custom_patches),
         )
@@ -822,6 +823,36 @@ def _undo_reset(patcher, target, attribute, reset_to):
         setattr(target, attribute, replaced_by)
 
 
+class _ModuleReset:
+    """Share one reset of module attributes across overlapping calls in a cassette."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.users = 0
+        self.stack = contextlib.ExitStack()
+
+    def __enter__(self):
+        with self.lock:
+            if not self.users:
+                with contextlib.ExitStack() as stack:
+                    for patcher in reset_patchers():
+                        patcher.__enter__()
+                        target, attribute = patcher.target, patcher.attribute
+                        stack.callback(_undo_reset, patcher, target, attribute, getattr(target, attribute))
+                    self.stack = stack.pop_all()
+            self.users += 1
+
+    def __exit__(self, *args):
+        with self.lock:
+            self.users -= 1
+            if not self.users:
+                self.stack.close()
+
+
+# A nested cassette installs its own patches, even inside a reset.
+_ModuleReset.current = _ModuleReset()
+
+
 @contextlib.contextmanager
 def force_reset():
     """Temporarily put back the real classes a cassette replaced.
@@ -834,8 +865,5 @@ def force_reset():
             connection = vars(pool).get("ConnectionCls")
             if isinstance(connection, _PoolConnection):
                 connection.reset(exit_stack)
-        for patcher in reset_patchers():
-            patcher.__enter__()
-            target, attribute = patcher.target, patcher.attribute
-            exit_stack.callback(_undo_reset, patcher, target, attribute, getattr(target, attribute))
+        exit_stack.enter_context(_ModuleReset.current)
         yield

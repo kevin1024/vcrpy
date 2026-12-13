@@ -4,6 +4,7 @@ import contextlib
 import copy
 import inspect
 import logging
+import threading
 from inspect import iscoroutinefunction
 
 import wrapt
@@ -19,6 +20,7 @@ from .serializers import yamlserializer
 from .util import partition_dict
 
 log = logging.getLogger(__name__)
+_NO_DEFAULT = object()
 
 
 class CassetteContextDecorator:
@@ -221,6 +223,7 @@ class Cassette:
         self.data = []
         # Values stored with get_metadata, saved in the cassette next to the interactions.
         self._metadata = {}
+        self._playback_lock = threading.Lock()
         self.play_counts = collections.Counter()
         self.dirty = False
         self.rewound = False
@@ -294,13 +297,17 @@ class Cassette:
             and (self.rewound or self.allow_playback_repeats)
         )
 
-    def play_response(self, request):
+    def play_response(self, request, *, default=_NO_DEFAULT):
         """
         Get the response corresponding to a request, but only if it
-        hasn't been played back before, and mark it as played
+        hasn't been played back before, and mark it as played. If no
+        response is available, return default if supplied or raise.
         """
         for index, response in self._responses(request):
-            if self.play_counts[index] == 0 or self.allow_playback_repeats:
+            # Matchers can run user code. Only lock while claiming the response.
+            with self._playback_lock:
+                if self.play_counts[index] and not self.allow_playback_repeats:
+                    continue
                 # Remember each loaded interaction once, however often it's played,
                 # for drop_unused_requests. Interactions recorded now are saved anyway.
                 if self.play_counts[index] == 0 and index < self._loaded_count:
@@ -308,6 +315,8 @@ class Cassette:
                     self._played_interactions.append((self.data[index][0], response))
                 self.play_counts[index] += 1
                 return response
+        if default is not _NO_DEFAULT:
+            return default
         # The cassette doesn't contain the request asked for.
         raise UnhandledHTTPRequestError(
             f"The cassette ({self._path!r}) doesn't contain the request ({request!r}) asked for",

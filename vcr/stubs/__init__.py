@@ -330,12 +330,12 @@ class VCRConnection:
 
     def getresponse(self, _=False, **kwargs):
         """Retrieve the response"""
-        # Check to see if the cassette has a response for this request. If so,
-        # then return it
+        response = None
         if self.cassette.can_play_response_for(self._vcr_request):
+            # Another worker may have claimed the last response since the check.
+            response = self.cassette.play_response(self._vcr_request, default=None)
+        if response is not None:
             log.info(f"Playing response for {self._vcr_request} from cassette")
-            response = self.cassette.play_response(self._vcr_request)
-            return VCRHTTPResponse(response, self._vcr_request.uri)
         else:
             if self.cassette.write_protected and self.cassette.filter_request(self._vcr_request):
                 raise CannotOverwriteExistingCassetteException(
