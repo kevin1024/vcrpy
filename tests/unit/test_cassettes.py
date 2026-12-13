@@ -629,6 +629,23 @@ def test_filter_sensitive_data_accepts_non_string_values():
     assert responses[0]["body"]["string"] == b"port <PORT>"
 
 
+def test_filter_sensitive_data_saves_and_loads_a_port_placeholder_in_a_file(tmpdir):
+    path = str(tmpdir.join("sensitive-port.yml"))
+    response = {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"port 8080"}}
+    cassette = Cassette(path, filter_sensitive_data={"<PORT>": 8080})
+    cassette.append(Request("GET", "http://example.com:8080/", "", {}), response)
+    cassette._save()
+
+    with open(path) as f:
+        assert "uri: http://example.com:<PORT>/" in f.read()
+
+    loaded = Cassette.load(path=path, filter_sensitive_data={"<PORT>": 8080})
+    request, loaded_response = loaded.data[0]
+    assert request.uri == "http://example.com:8080/"
+    assert request.port == 8080
+    assert loaded_response["body"]["string"] == b"port 8080"
+
+
 def _hooked_cassette(path, **kwargs):
     return Cassette(path, persister=_MemoryPersister, **kwargs)
 
