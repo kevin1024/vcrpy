@@ -179,7 +179,7 @@ def play_responses(cassette, vcr_request, kwargs):
         if "location" not in response.headers:
             break
 
-        next_url = URL(response.url).join(URL(response.headers["location"]))
+        next_url, _ = strip_auth_from_url(URL(response.url).join(URL(response.headers["location"])))
 
         # Make a stub VCR request that we can then use to look up the recorded
         # VCR request saved to the cassette. This feels a little hacky and
@@ -285,7 +285,7 @@ def _build_cookie_header(session, cookies, cookie_header, url):
     return c.output(header="", sep=";").strip()
 
 
-def _build_url_with_params(url_str: str, params: Mapping[str, str | int | float]) -> URL:
+def _build_url_with_params(url_str: str | URL, params: Mapping[str, str | int | float]) -> URL:
     # This code is basically a copy&paste of aiohttp.
     # https://github.com/aio-libs/aiohttp/blob/master/aiohttp/client_reqrep.py#L225
     url = URL(url_str)
@@ -363,9 +363,6 @@ def vcr_request(cassette, real_request):
         cookies = kwargs.get("cookies")
         raise_for_status = kwargs.pop("raise_for_status", None)
 
-        if auth is not None:
-            headers["AUTHORIZATION"] = auth.encode()
-
         # An async generator body (e.g. a streaming upload) can only be read
         # once and can't be copied, which recording needs to do. Read it here,
         # record the joined chunks, and give aiohttp a generator that yields
@@ -383,7 +380,20 @@ def vcr_request(cassette, real_request):
             except ValueError:
                 data = chunks
 
-        request_url = URL(url) if not params else _build_url_with_params(url, params)
+        request_url = self._build_url(url)
+        if params:
+            request_url = _build_url_with_params(request_url, params)
+        request_url, auth_from_url = strip_auth_from_url(request_url)
+        if auth is not None and auth_from_url is not None:
+            raise ValueError("Cannot combine AUTH argument with credentials encoded in URL")
+        if auth is None:
+            auth = auth_from_url
+        if auth is not None:
+            if hdrs.AUTHORIZATION in headers:
+                raise ValueError(
+                    "Cannot combine AUTHORIZATION header with AUTH argument or credentials encoded in URL",
+                )
+            headers["AUTHORIZATION"] = auth.encode()
         c_header = headers.pop(hdrs.COOKIE, None)
         cookie_header = _build_cookie_header(self, cookies, c_header, request_url)
         if cookie_header:
