@@ -27,11 +27,6 @@ jobs:
         test-dependencies:
           - tests
           - tests-niquests
-        exclude:
-          # niquests needs qh3, which has no free-threaded 3.15 wheel yet; built from
-          # source, it gives an abi3 wheel, which free-threaded Python can't load.
-          - python-version: "3.15t"
-            test-dependencies: tests-niquests
         include:
           # vcrpy doesn't require urllib3 2, and some systems still ship 1.26, like Debian 12's Python 3.11.
           - python-version: "3.11"
