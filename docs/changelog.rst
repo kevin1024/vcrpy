@@ -4,6 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - Docs: correct which response bodies are stored compressed, out of ``filter_sensitive_data``'s reach: httpx's, for example, but not aiohttp's or urllib3 2's, which they decompress first. ``decode_compressed_response`` also decompresses ``br`` bodies if brotli or brotlicffi is installed (#1115) - thanks @pylaterreur
     - Fix httpx crashing with ``UnicodeEncodeError: 'ascii' codec can't encode character`` when playing back a response with a non-ASCII header value, e.g. a ``Content-Disposition`` with a UTF-8 filename. httpx records such values as the strings it decoded them to, but encodes ``str`` header values as ASCII
     - Preserve the HTTP version when replaying HTTPX responses (#869) - thanks @dsmolchanov
     - Fix saving and loading cassettes on Python 3.16 when a ``filter_sensitive_data`` placeholder stands for a port, e.g. ``{"<PORT>": 8080}``, which failed with ``ValueError: Port could not be cast to integer value as '<PORT>'``. From 3.16, ``urlparse()`` checks the port when it parses a URL, and ``Request`` parsed its URI as soon as it was set, so a request couldn't be made from the URI with the placeholder in it. The URI is now parsed when it's first used - thanks @imeerkhurram
