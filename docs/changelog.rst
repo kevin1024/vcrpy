@@ -4,6 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - Fix saving and loading cassettes on Python 3.16 when a ``filter_sensitive_data`` placeholder stands for a port, e.g. ``{"<PORT>": 8080}``, which failed with ``ValueError: Port could not be cast to integer value as '<PORT>'``. From 3.16, ``urlparse()`` checks the port when it parses a URL, and ``Request`` parsed its URI as soon as it was set, so a request couldn't be made from the URI with the placeholder in it. The URI is now parsed when it's first used - thanks @imeerkhurram
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
 
 -  9.4.2
