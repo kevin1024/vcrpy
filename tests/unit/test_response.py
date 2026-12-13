@@ -54,9 +54,10 @@ def test_close_returns_connection_to_pool_without_reading():
     assert response._connection is None
 
 
-def test_read1_returns_connection_when_body_fully_read():
+@pytest.mark.parametrize("method", ["read1", "readall"])
+def test_full_read_returns_connection_to_pool(method):
     response, pool, connection = _response_with_pool()
-    assert response.read1() == b"recorded body"
+    assert getattr(response, method)() == b"recorded body"
     assert pool.put_back == [connection]
     assert response._connection is None
 

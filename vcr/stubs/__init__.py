@@ -122,42 +122,37 @@ class VCRHTTPResponse(HTTPResponse):
         # self.closed from the superclass
         return self._closed
 
-    def read(self, *args, decode_content=None, **kwargs):
-        data = self._content.read(*args, **kwargs)
+    def _release_if_consumed(self):
         if self._content.tell() == len(self.recorded_response["body"]["string"]):
             # urllib3 returns the connection to its pool once the body is read (#949).
             self.release_conn()
+
+    def read(self, *args, decode_content=None, **kwargs):
+        data = self._content.read(*args, **kwargs)
+        self._release_if_consumed()
         return data
 
     def read1(self, *args, **kwargs):
         data = self._content.read1(*args, **kwargs)
-        if self._content.tell() == len(self.recorded_response["body"]["string"]):
-            # Same as read(): the body is fully consumed (#949).
-            self.release_conn()
+        self._release_if_consumed()
         return data
 
     def readall(self):
-        return self._content.readall()
+        return self.read()
 
     def readinto(self, *args, **kwargs):
         data = self._content.readinto(*args, **kwargs)
-        if self._content.tell() == len(self.recorded_response["body"]["string"]):
-            # Same as read(): the body is fully consumed (#949).
-            self.release_conn()
+        self._release_if_consumed()
         return data
 
     def readline(self, *args, **kwargs):
         data = self._content.readline(*args, **kwargs)
-        if self._content.tell() == len(self.recorded_response["body"]["string"]):
-            # Same as read(): the body is fully consumed (#949).
-            self.release_conn()
+        self._release_if_consumed()
         return data
 
     def readlines(self, *args, **kwargs):
         data = self._content.readlines(*args, **kwargs)
-        if self._content.tell() == len(self.recorded_response["body"]["string"]):
-            # Same as read(): the body is fully consumed (#949).
-            self.release_conn()
+        self._release_if_consumed()
         return data
 
     def seekable(self):
