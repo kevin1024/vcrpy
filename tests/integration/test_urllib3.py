@@ -232,6 +232,20 @@ def test_nested_force_reset_keeps_inner_cassette_active(tmp_path):
     assert pool.ConnectionCls is original
 
 
+def test_cassette_exit_removes_connections_from_two_threads(tmp_path):
+    def borrow_and_return():
+        pool._put_conn(pool._get_conn(timeout=2))
+
+    with urllib3.HTTPConnectionPool("example.invalid", maxsize=2) as pool:
+        with vcr.use_cassette(str(tmp_path / "pool.yaml")), ThreadPoolExecutor(max_workers=1) as worker:
+            first = pool._get_conn(timeout=2)
+            worker.submit(borrow_and_return).result(timeout=5)
+            pool._put_conn(first)
+        connection = pool._get_conn(timeout=2)
+        assert type(connection) is pool.ConnectionCls
+        pool._put_conn(connection)
+
+
 def test_repeated_headers(tmpdir, httpbin_both, verify_pool_mgr):
     # A header sent more than once keeps every value (#947).
     url = httpbin_both.url + "/response-headers?Link=a&Link=b"

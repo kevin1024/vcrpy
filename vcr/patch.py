@@ -653,6 +653,14 @@ class ConnectionRemover:
 
     def __exit__(self, *args):
         for pool, connections in self._connection_pool_to_connections.items():
+            if hasattr(pool.pool, "kill"):
+                # urllib3-future only lets a thread borrow one connection at a
+                # time. Remove the cassette's connections directly by identity.
+                for connection in connections:
+                    connection._vcr_cassette_exited = True
+                    if not pool.pool.kill(connection):
+                        connection.close()
+                continue
             readd_connections = []
             while pool.pool and pool.pool.qsize() and connections:
                 connection = pool.pool.get()
