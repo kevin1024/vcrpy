@@ -349,9 +349,9 @@ class VCRConnection:
             log.info(f"{self._vcr_request} not in cassette, sending to real server")
             # This is imported here to avoid circular import.
             # TODO(@IvanMalison): Refactor to allow normal import.
-            from vcr.patch import force_reset
+            from vcr.patch import reset_connections
 
-            with force_reset():
+            with reset_connections():
                 if self.__dict__.get("_deferred_connect"):
                     args, kwargs = self._deferred_connect
                     self._deferred_connect = None
@@ -402,9 +402,9 @@ class VCRConnection:
             # Cassette is write-protected, don't actually connect
             return
 
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             return self.real_connection.connect(*args, **kwargs)
 
         self._sock = VCRFakeSocket()
@@ -426,9 +426,9 @@ class VCRConnection:
         # need to temporarily reset here because the real connection
         # inherits from the thing that we are mocking out.  Take out
         # the reset if you want to see what I mean :)
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             self.real_connection = self._baseclass(*args, **kwargs)
 
         self._sock = None

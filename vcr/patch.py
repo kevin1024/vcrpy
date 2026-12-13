@@ -7,6 +7,7 @@ import itertools
 import logging
 import queue
 import threading
+from typing import NamedTuple
 from unittest import mock
 
 from .stubs import VCRConnection, VCRHTTPConnection, VCRHTTPSConnection
@@ -194,6 +195,73 @@ class _PoolConnection:
         stack.callback(resets.pop)
 
 
+class _Binding(NamedTuple):
+    cassette: object
+    depth: int
+
+
+class _CassetteBindings:
+    """Install patches once for overlapping threads and route each request to its owner."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.owners = {}
+        self.layers = []
+
+    def __get__(self, instance, owner):
+        # Connection classes may be reused by a different thread.
+        return self.current()
+
+    def current(self):
+        with self.lock:
+            stack = self.owners.get(threading.current_thread())
+            if stack:
+                return stack[-1].cassette
+            if len(self.owners) == 1:
+                # Workers using a single cassette opened by their caller.
+                return next(iter(self.owners.values()))[-1].cassette
+            raise RuntimeError("Open a cassette in this thread when multiple threads have active cassettes")
+
+    @contextlib.contextmanager
+    def use(self, cassette):
+        owner = threading.current_thread()
+        with self.lock:
+            # Preserve ordinary nesting, including changes to custom patches.
+            if not self.owners or (len(self.owners) == 1 and owner in self.owners):
+                with contextlib.ExitStack() as stack:
+                    for patcher in CassettePatcherBuilder(cassette).build():
+                        stack.enter_context(patcher)
+                    self.layers.append(stack.pop_all())
+            else:
+                for active in self.owners.values():
+                    for other, _ in active:
+                        if (
+                            other.skip_patchers != cassette.skip_patchers
+                            or other.custom_patches != cassette.custom_patches
+                        ):
+                            raise ValueError(
+                                "Overlapping threads must use the same skip_patchers and custom_patches",
+                            )
+            # Keep the physical patch layer in place for every thread using it,
+            # even when the thread that originally installed it exits first.
+            binding = _Binding(cassette, len(self.layers))
+            self.owners.setdefault(owner, []).append(binding)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.owners[owner].remove(binding)
+                if not self.owners[owner]:
+                    del self.owners[owner]
+                depth = max((stack[-1].depth for stack in self.owners.values()), default=0)
+                while len(self.layers) > depth:
+                    self.layers.pop().close()
+
+
+_bindings = _CassetteBindings()
+patch_cassette = _bindings.use
+
+
 class CassettePatcherBuilder:
     def _build_patchers_from_mock_triples_decorator(function):
         @functools.wraps(function)
@@ -220,7 +288,10 @@ class CassettePatcherBuilder:
             ("httpx2", self._httpx2),
         )
         return itertools.chain(
-            (mock.patch.object(_ModuleReset, "current", _ModuleReset()),),
+            (
+                mock.patch.object(_ModuleReset, "connections", _ModuleReset(_connection_patchers)),
+                mock.patch.object(_ModuleReset, "transports", _ModuleReset(_transport_patchers)),
+            ),
             *(builder() for name, builder in groups if name not in skip),
             self._build_patchers_from_mock_triples(self._cassette.custom_patches),
         )
@@ -244,8 +315,9 @@ class CassettePatcherBuilder:
         """One of the subtleties of this class is that it does not directly
         replace HTTPSConnection with `VCRRequestsHTTPSConnection`, but a
         subclass of the aforementioned class that has the `cassette`
-        class attribute assigned to `self._cassette`. This behavior is
-        necessary to properly support nested cassette contexts.
+        class attribute resolving to the current thread's cassette.
+        Nested patches still need distinct classes so a pool can tell
+        which connections to remove when the inner cassette closes.
 
         This function exists to ensure that we use the same class
         object (reference) to patch everything that replaces
@@ -279,7 +351,7 @@ class CassettePatcherBuilder:
         bases = (base_class,)
         if not issubclass(base_class, object):  # Check for old style class
             bases += (object,)
-        return type(f"{base_class.__name__}{self._cassette._path}", bases, {"cassette": self._cassette})
+        return type(f"{base_class.__name__}{self._cassette._path}", bases, {"cassette": _bindings})
 
     @_build_patchers_from_mock_triples_decorator
     def _httplib(self):
@@ -403,7 +475,7 @@ class CassettePatcherBuilder:
         else:
             from .stubs.tornado_stubs import vcr_fetch_impl
 
-            new_fetch_impl = vcr_fetch_impl(self._cassette, _SimpleAsyncHTTPClient_fetch_impl)
+            new_fetch_impl = vcr_fetch_impl(_bindings.current, _SimpleAsyncHTTPClient_fetch_impl)
             yield simple.SimpleAsyncHTTPClient, "fetch_impl", new_fetch_impl
         try:
             import tornado.curl_httpclient as curl
@@ -412,7 +484,7 @@ class CassettePatcherBuilder:
         else:
             from .stubs.tornado_stubs import vcr_fetch_impl
 
-            new_fetch_impl = vcr_fetch_impl(self._cassette, _CurlAsyncHTTPClient_fetch_impl)
+            new_fetch_impl = vcr_fetch_impl(_bindings.current, _CurlAsyncHTTPClient_fetch_impl)
             yield curl.CurlAsyncHTTPClient, "fetch_impl", new_fetch_impl
 
     @_build_patchers_from_mock_triples_decorator
@@ -424,7 +496,7 @@ class CassettePatcherBuilder:
         else:
             from .stubs.aiohttp_stubs import vcr_request
 
-            new_request = vcr_request(self._cassette, _AiohttpClientSessionRequest)
+            new_request = vcr_request(_bindings.current, _AiohttpClientSessionRequest)
             yield client.ClientSession, "_request", new_request
 
     @_build_patchers_from_mock_triples_decorator
@@ -436,31 +508,43 @@ class CassettePatcherBuilder:
         else:
             from .stubs.httpx_stubs import vcr_handle_async_request, vcr_handle_request
 
-            new_handle_request = vcr_handle_request(self._cassette, _HttpxHttpTransport_handle_request, httpx)
+            new_handle_request = vcr_handle_request(
+                _bindings.current,
+                _HttpxHttpTransport_handle_request,
+                httpx,
+            )
             yield httpx.HTTPTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxAsyncHttpTransport_handle_async_request,
                 httpx,
             )
             yield httpx.AsyncHTTPTransport, "handle_async_request", new_handle_async_request
 
-            new_handle_request = vcr_handle_request(self._cassette, _HttpxWsgiTransport_handle_request, httpx)
+            new_handle_request = vcr_handle_request(
+                _bindings.current,
+                _HttpxWsgiTransport_handle_request,
+                httpx,
+            )
             yield httpx.WSGITransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxAsgiTransport_handle_async_request,
                 httpx,
             )
             yield httpx.ASGITransport, "handle_async_request", new_handle_async_request
 
-            new_handle_request = vcr_handle_request(self._cassette, _HttpxMockTransport_handle_request, httpx)
+            new_handle_request = vcr_handle_request(
+                _bindings.current,
+                _HttpxMockTransport_handle_request,
+                httpx,
+            )
             yield httpx.MockTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxMockTransport_handle_async_request,
                 httpx,
             )
@@ -473,11 +557,15 @@ class CassettePatcherBuilder:
         else:
             from .stubs.httpx_stubs import vcr_handle_async_request, vcr_handle_request
 
-            new_handle_request = vcr_handle_request(self._cassette, _HttpxCurlTransport_handle_request, httpx)
+            new_handle_request = vcr_handle_request(
+                _bindings.current,
+                _HttpxCurlTransport_handle_request,
+                httpx,
+            )
             yield httpx_curl_cffi.CurlTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxAsyncCurlTransport_handle_async_request,
                 httpx,
             )
@@ -491,14 +579,14 @@ class CassettePatcherBuilder:
             from .stubs.httpx_stubs import vcr_handle_async_request, vcr_handle_request
 
             new_handle_request = vcr_handle_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxSyncPyreqwestTransport_handle_request,
                 httpx,
             )
             yield pyreqwest.compatibility.httpx.SyncHttpxTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _HttpxPyreqwestTransport_handle_async_request,
                 httpx,
             )
@@ -518,42 +606,42 @@ class CassettePatcherBuilder:
             from .stubs.httpx_stubs import vcr_handle_async_request, vcr_handle_request
 
             new_handle_request = vcr_handle_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2HttpTransport_handle_request,
                 httpx2,
             )
             yield httpx2.HTTPTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2AsyncHttpTransport_handle_async_request,
                 httpx2,
             )
             yield httpx2.AsyncHTTPTransport, "handle_async_request", new_handle_async_request
 
             new_handle_request = vcr_handle_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2WsgiTransport_handle_request,
                 httpx2,
             )
             yield httpx2.WSGITransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2AsgiTransport_handle_async_request,
                 httpx2,
             )
             yield httpx2.ASGITransport, "handle_async_request", new_handle_async_request
 
             new_handle_request = vcr_handle_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2MockTransport_handle_request,
                 httpx2,
             )
             yield httpx2.MockTransport, "handle_request", new_handle_request
 
             new_handle_async_request = vcr_handle_async_request(
-                self._cassette,
+                _bindings.current,
                 _Httpx2MockTransport_handle_async_request,
                 httpx2,
             )
@@ -681,6 +769,11 @@ class ConnectionRemover:
 
 
 def reset_patchers():
+    yield from _connection_patchers()
+    yield from _transport_patchers()
+
+
+def _connection_patchers():
     yield mock.patch.object(httplib, "HTTPConnection", _HTTPConnection)
     yield mock.patch.object(httplib, "HTTPSConnection", _HTTPSConnection)
 
@@ -711,6 +804,8 @@ def reset_patchers():
         yield mock.patch.object(cpool, "HTTPSConnectionWithTimeout", _HTTPSConnectionWithTimeout)
         yield mock.patch.object(cpool, "SCHEME_TO_CONNECTION", _SCHEME_TO_CONNECTION)
 
+
+def _transport_patchers():
     try:
         import tornado.simple_httpclient as simple
     except ImportError:  # pragma: no cover
@@ -826,7 +921,8 @@ def _undo_reset(patcher, target, attribute, reset_to):
 class _ModuleReset:
     """Share one reset of module attributes across overlapping calls in a cassette."""
 
-    def __init__(self):
+    def __init__(self, patchers):
+        self.patchers = patchers
         self.lock = threading.RLock()
         self.users = 0
         self.stack = contextlib.ExitStack()
@@ -835,7 +931,7 @@ class _ModuleReset:
         with self.lock:
             if not self.users:
                 with contextlib.ExitStack() as stack:
-                    for patcher in reset_patchers():
+                    for patcher in self.patchers():
                         patcher.__enter__()
                         target, attribute = patcher.target, patcher.attribute
                         stack.callback(_undo_reset, patcher, target, attribute, getattr(target, attribute))
@@ -850,7 +946,8 @@ class _ModuleReset:
 
 
 # A nested cassette installs its own patches, even inside a reset.
-_ModuleReset.current = _ModuleReset()
+_ModuleReset.connections = _ModuleReset(_connection_patchers)
+_ModuleReset.transports = _ModuleReset(_transport_patchers)
 
 
 @contextlib.contextmanager
@@ -860,10 +957,17 @@ def force_reset():
     urllib3 and botocore pools select the real class only on this thread.
     Other module-level patches are still reset process-wide.
     """
+    with reset_connections(), _ModuleReset.transports:
+        yield
+
+
+@contextlib.contextmanager
+def reset_connections():
+    """Real connections need their base classes, but can leave other transports patched."""
     with contextlib.ExitStack() as exit_stack:
         for pool in _pool_connections:
             connection = vars(pool).get("ConnectionCls")
             if isinstance(connection, _PoolConnection):
                 connection.reset(exit_stack)
-        exit_stack.enter_context(_ModuleReset.current)
+        exit_stack.enter_context(_ModuleReset.connections)
         yield

@@ -1,6 +1,5 @@
 import collections
 import collections.abc
-import contextlib
 import copy
 import inspect
 import logging
@@ -13,7 +12,7 @@ from ._handle_coroutine import handle_coroutine
 from .errors import MissingMetadataError, UnhandledHTTPRequestError
 from .filters import sensitive_data_hooks
 from .matchers import get_matchers_results, method, requests_match, uri
-from .patch import CassettePatcherBuilder, validate_skip_patchers
+from .patch import patch_cassette, validate_skip_patchers
 from .persisters.filesystem import CassetteDecodeError, CassetteNotFoundError, FilesystemPersister
 from .record_mode import RecordMode
 from .serializers import yamlserializer
@@ -58,9 +57,7 @@ class CassetteContextDecorator:
         self.__cassette = None
 
     def _patch_generator(self, cassette):
-        with contextlib.ExitStack() as exit_stack:
-            for patcher in CassettePatcherBuilder(cassette).build():
-                exit_stack.enter_context(patcher)
+        with patch_cassette(cassette):
             log_format = "{action} context for cassette at {path}."
             log.debug(log_format.format(action="Entering", path=cassette._path))
             yield cassette

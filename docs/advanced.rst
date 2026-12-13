@@ -78,12 +78,28 @@ If several requests match the same interaction, any one of the workers
 can get that response. Include enough information in your matchers to
 distinguish the requests if it matters which worker gets which response.
 
-VCR patches HTTP libraries for the whole process. Opening a second
-cassette in another thread can send requests from both threads to that
-cassette. Use separate processes if you need independent cassettes at
-the same time. Also avoid mixing HTTP libraries across threads. For
-example, while urllib3 makes a real request, VCR temporarily removes
-the patches on ``http.client`` and HTTPX.
+If each worker needs its own cassette, open it inside the worker and
+use a different file for each one. For example:
+
+.. code:: python
+
+    def fetch(i):
+        with vcr.use_cassette(f"request-{i}.yaml"):
+            return requests.get(urls[i])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(fetch, range(len(urls))))
+
+Each thread uses the innermost cassette it opened. A thread without
+one can use the cassette shared by a single owner. If several threads
+have cassettes open, VCR raises ``RuntimeError`` in a worker without a
+cassette rather than guessing which one to use.
+
+VCR still patches HTTP libraries for the whole process. Use the same
+``skip_patchers`` and ``custom_patches`` across overlapping threads.
+These examples work with requests, urllib3 and HTTPX. Avoid using
+``http.client`` directly in another thread while recording. VCR
+temporarily restores its real connection classes to make real requests.
 
 Register your own serializer
 ----------------------------

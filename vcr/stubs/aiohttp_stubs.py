@@ -354,9 +354,10 @@ def _recordable_data(data):
     return dict(fields) if type(data) is dict else fields
 
 
-def vcr_request(cassette, real_request):
+def vcr_request(get_cassette, real_request):
     @functools.wraps(real_request)
     async def new_request(self, method, url, **kwargs):
+        cassette = get_cassette()
         headers = kwargs.get("headers")
         auth = kwargs.get("auth")
         headers = self._prepare_headers(headers)

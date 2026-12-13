@@ -19,9 +19,9 @@ class VCRRequestsHTTPSConnection(VCRHTTPSConnection, VerifiedHTTPSConnection):
         # need to temporarily reset here because the real connection
         # inherits from the thing that we are mocking out.  Take out
         # the reset if you want to see what I mean :)
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             self.real_connection = self._baseclass(*args, **kwargs)
             # Make sure to set those attributes as it seems `AWSHTTPConnection` does not
             # set them, making the connection to fail !

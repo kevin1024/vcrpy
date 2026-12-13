@@ -154,10 +154,10 @@ async def _vcr_handle_async_request(cassette, real_handle_async_request, self, r
     return real_response
 
 
-def vcr_handle_async_request(cassette, real_handle_async_request, httpx):
+def vcr_handle_async_request(get_cassette, real_handle_async_request, httpx):
     @functools.wraps(real_handle_async_request)
     def _inner_handle_async_request(self, real_request):
-        return _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx)
+        return _vcr_handle_async_request(get_cassette(), real_handle_async_request, self, real_request, httpx)
 
     return _inner_handle_async_request
 
@@ -193,9 +193,9 @@ def _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx
     return real_response
 
 
-def vcr_handle_request(cassette, real_handle_request, httpx):
+def vcr_handle_request(get_cassette, real_handle_request, httpx):
     @functools.wraps(real_handle_request)
     def _inner_handle_request(self, real_request):
-        return _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx)
+        return _vcr_handle_request(get_cassette(), real_handle_request, self, real_request, httpx)
 
     return _inner_handle_request
