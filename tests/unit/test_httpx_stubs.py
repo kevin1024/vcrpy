@@ -53,7 +53,7 @@ def test_deserialize_response_with_non_ascii_header_values():
     and those strings are what gets recorded. Playing them back must give the
     same strings, not crash with ``UnicodeEncodeError``."""
     cassette_response = _cassette_response("OK")
-    disposition = 'attachment; filename="caf\u00e9 \u65e5\u672c.txt"'
+    disposition = 'attachment; filename="touch\u00e9 \u65e5\u672c.txt"'
     cassette_response["headers"]["Content-Disposition"] = [disposition]
     cassette_response["headers"]["X-Multi"] = ["a", "\u00e9"]
     cassette_response["headers"]["X-Bytes"] = [b"raw"]

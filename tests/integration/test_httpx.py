@@ -164,8 +164,8 @@ def test_case_insensitive_headers(tmpdir, httpbin, do_request):
 
 
 def test_non_ascii_header_values(tmpdir, httpbin, do_request):
-    # "café" sent as ISO-8859-1 and as UTF-8 bytes
-    url = httpbin.url + "/response-headers?X-Latin=caf%C3%A9&X-Utf8=caf%C3%83%C2%A9"
+    # "touché" sent as ISO-8859-1 and as UTF-8 bytes
+    url = httpbin.url + "/response-headers?X-Latin=touch%C3%A9&X-Utf8=touch%C3%83%C2%A9"
     outside = do_request()("GET", url).headers
 
     with vcr.use_cassette(str(tmpdir.join("non_ascii_headers.yaml"))):
