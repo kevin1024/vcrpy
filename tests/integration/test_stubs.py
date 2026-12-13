@@ -52,10 +52,10 @@ def test_multiple_headers(tmpdir, httpbin):
 
 
 def _non_ascii_header_values(httpbin):
-    # "café" sent as ISO-8859-1 and as UTF-8 bytes; http.client decodes both
+    # "touché" sent as ISO-8859-1 and as UTF-8 bytes; http.client decodes both
     # as ISO-8859-1.
     conn = httplib.HTTPConnection(httpbin.host, httpbin.port)
-    conn.request("GET", "/response-headers?X-Latin=caf%C3%A9&X-Utf8=caf%C3%83%C2%A9")
+    conn.request("GET", "/response-headers?X-Latin=touch%C3%A9&X-Utf8=touch%C3%83%C2%A9")
     r = conn.getresponse()
     r.read()
     return r.getheader("X-Latin"), r.getheader("X-Utf8")
@@ -64,7 +64,7 @@ def _non_ascii_header_values(httpbin):
 def test_non_ascii_header_values(tmpdir, httpbin):
     testfile = str(tmpdir.join("non_ascii_headers.yaml"))
     outside = _non_ascii_header_values(httpbin)
-    assert outside == ("caf\xe9", "caf\xc3\xa9")
+    assert outside == ("touch\xe9", "touch\xc3\xa9")
 
     with vcr.use_cassette(testfile):
         recorded = _non_ascii_header_values(httpbin)

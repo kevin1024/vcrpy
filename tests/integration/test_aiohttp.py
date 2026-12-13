@@ -384,7 +384,7 @@ def test_aiohttp_test_client_json(aiohttp_client, tmpdir):
 
 @pytest.mark.parametrize(
     ("url", "method", "expected"),
-    [("/latin1", "text", "caf\u00e9"), ("/json/utf16", "json", {"name": "caf\u00e9"})],
+    [("/latin1", "text", "touch\u00e9"), ("/json/utf16", "json", {"name": "touch\u00e9"})],
 )
 def test_aiohttp_test_client_charset(aiohttp_client, tmpdir, url, method, expected):
     # text() and json() decode with the charset of the response's Content-Type,

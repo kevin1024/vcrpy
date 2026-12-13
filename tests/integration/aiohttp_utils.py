@@ -69,11 +69,11 @@ def aiohttp_app():
         return aiohttp.web.Response(body=LONG_LINE_BODY, content_type="text/event-stream")
 
     async def latin1(request):
-        return aiohttp.web.Response(text="caf\u00e9", charset="iso-8859-1")
+        return aiohttp.web.Response(text="touch\u00e9", charset="iso-8859-1")
 
     async def json_utf16(request):
         return aiohttp.web.Response(
-            body='{"name": "caf\u00e9"}'.encode("utf-16"),
+            body='{"name": "touch\u00e9"}'.encode("utf-16"),
             content_type="application/json",
             charset="utf-16",
         )
