@@ -21,6 +21,8 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
     - Preserve blank form values when matching on ``body``, so an empty field no longer matches an omitted field or a different number of repeated values. Existing cassettes may need re-recording if they relied on these false matches - thanks @anticipate218
     - Remove cassette patches even when saving the cassette fails (#1119)
     - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
+    - Fix a TypeError when filtering request bodies with a bytes Content-Type header (#1100)
+    - Fix ``filter_post_data_parameters`` leaving fields in JSON requests with a Content-Type like ``application/json; charset=utf-8``. Check existing cassettes for values you expected to be filtered. If you match on ``body`` you may need to record them again (#1100)
     - Fix a boto3 client that was used in a cassette sending its later requests, made with no cassette active, through that exited cassette on urllib3 2.x. Since 9.4.2 the cassette's connection goes back to botocore's pool once its response is read, and vcrpy didn't take it back out of botocore's pools when the cassette exited (#1122)
 
 -  9.4.2
