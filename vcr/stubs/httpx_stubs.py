@@ -106,10 +106,9 @@ def _make_vcr_request(real_request, real_request_body):
 def _vcr_request(cassette, real_request, real_request_body, httpx):
     vcr_request = _make_vcr_request(real_request, real_request_body)
 
-    if cassette.can_play_response_for(vcr_request):
-        response = cassette.play_response(vcr_request, default=None)
-        if response is not None:
-            return vcr_request, _deserialize_response(response, httpx)
+    response = cassette._try_play_response(vcr_request)
+    if response is not None:
+        return vcr_request, _deserialize_response(response, httpx)
 
     if cassette.write_protected and cassette.filter_request(vcr_request):
         raise CannotOverwriteExistingCassetteException(cassette=cassette, failed_request=vcr_request)

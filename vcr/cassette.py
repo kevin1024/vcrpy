@@ -244,7 +244,8 @@ class Cassette:
     @property
     def all_played(self):
         """Returns True if all responses have been played, False otherwise."""
-        return len(self.play_counts.values()) == len(self)
+        with self._playback_lock:
+            return len(self.play_counts) == len(self)
 
     @property
     def requests(self):
@@ -294,6 +295,12 @@ class Cassette:
             and self.record_mode != RecordMode.ALL
             and (self.rewound or self.allow_playback_repeats)
         )
+
+    def _try_play_response(self, request):
+        # Another worker can claim the last response between checking and playing.
+        if self.can_play_response_for(request):
+            return self.play_response(request, default=None)
+        return None
 
     def play_response(self, request, *, default=_NO_DEFAULT):
         """
@@ -510,8 +517,9 @@ class Cassette:
     def __contains__(self, request):
         """Return whether or not a request has been stored"""
         for index, _ in self._responses(request):
-            if self.play_counts[index] == 0 or self.allow_playback_repeats:
-                return True
+            with self._playback_lock:
+                if self.play_counts[index] == 0 or self.allow_playback_repeats:
+                    return True
         return False
 
 

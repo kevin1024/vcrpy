@@ -67,13 +67,15 @@ jobs:
           unshare --map-root-user --net -- \
               sh -c 'ip link set lo up; ./runtests.sh --cov=./vcr --cov-branch --cov-report=xml --cov-append -m "not online"'
 
-      - name: Test shared cassettes with the GIL disabled
+      - name: Test concurrent requests with the GIL disabled
         if: endsWith(matrix.python-version, 't')
         env:
           PYTHON_GIL: "0"
         run: |
           unshare --map-root-user --net -- \
-              sh -c 'ip link set lo up; ./runtests.sh tests/integration/test_multithreading.py'
+              sh -c 'ip link set lo up; ./runtests.sh -m "not online" \
+                tests/integration/test_multithreading.py \
+                tests/integration/test_urllib3.py tests/integration/test_boto3.py'
 
       - name: Run coverage
         run: codecov

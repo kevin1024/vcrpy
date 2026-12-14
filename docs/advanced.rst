@@ -90,13 +90,20 @@ use a different file for each one. For example:
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(fetch, range(len(urls))))
 
-Each thread uses the innermost cassette it opened. A thread without
-one can use the cassette shared by a single owner. If several threads
-have cassettes open, VCR raises ``RuntimeError`` in a worker without a
-cassette rather than guessing which one to use.
+Each thread uses the innermost cassette it opened. If only one thread
+opens cassettes, the other threads share its cassette. Once two threads
+have cassettes open at the same time, each thread making a request needs
+its own cassette. This includes workers in a nested thread pool. A thread
+without a cassette gets a ``RuntimeError`` until all the overlapping
+cassettes have closed. This keeps a worker that finishes early from
+recording its next request in another worker's cassette.
 
 VCR still patches HTTP libraries for the whole process. Use the same
 ``skip_patchers`` and ``custom_patches`` across overlapping threads.
+``vcr.patch.force_reset()`` temporarily bypasses the built-in HTTP
+patches on the calling thread. A request submitted to a worker from
+inside that block still uses the worker's cassette.
+
 The threading tests cover requests, urllib3, HTTPX and ``http.client``.
 When using ``http.client``, look up ``http.client.HTTPConnection`` or
 ``http.client.HTTPSConnection`` inside the cassette. A class imported

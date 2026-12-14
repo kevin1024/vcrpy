@@ -333,10 +333,7 @@ class VCRConnection:
     def getresponse(self, _=False, **kwargs):
         """Retrieve the response"""
         cassette = self._request_cassette
-        response = None
-        if cassette.can_play_response_for(self._vcr_request):
-            # Another worker may have claimed the last response since the check.
-            response = cassette.play_response(self._vcr_request, default=None)
+        response = cassette._try_play_response(self._vcr_request)
         if response is not None:
             log.info(f"Playing response for {self._vcr_request} from cassette")
         else:

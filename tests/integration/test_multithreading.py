@@ -1,5 +1,6 @@
 """Concurrent HTTP requests with shared and independent cassettes."""
 
+import asyncio
 import http.client
 import json
 import socket
@@ -171,7 +172,33 @@ def test_overlapping_resets_restore_classes_after_last_worker(tmp_path):
     assert http.client.HTTPConnection is original
 
 
+@pytest.mark.parametrize("client", ["aiohttp", "tornado"])
+def test_two_event_loops_compete_for_last_response(tmp_path, httpbin, client, monkeypatch):
+    if client == "aiohttp":
+        aiohttp = pytest.importorskip("aiohttp")
+
+        async def fetch(url):
+            async with aiohttp.ClientSession() as session, session.get(url, timeout=5) as response:
+                return await response.json()
+
+    else:
+        tornado = pytest.importorskip("tornado.httpclient")
+
+        async def fetch(url):
+            session = tornado.AsyncHTTPClient(force_instance=True)
+            try:
+                return json.loads((await session.fetch(url, request_timeout=5)).body)
+            finally:
+                session.close()
+
+    check_last_response(tmp_path, httpbin, lambda url: asyncio.run(fetch(url)), monkeypatch)
+
+
 def test_two_workers_compete_for_last_response(tmp_path, httpbin, get, monkeypatch):
+    check_last_response(tmp_path, httpbin, get, monkeypatch)
+
+
+def check_last_response(tmp_path, httpbin, get, monkeypatch):
     path = str(tmp_path / "last.yaml")
     url = httpbin.url + "/uuid"
     with vcr.use_cassette(path):
@@ -452,3 +479,132 @@ def test_read_play_count_during_playback(monkeypatch):
     assert cassette.play_count == 2000
     cassette.rewind()
     assert cassette.play_count == 0
+
+
+def test_preexisting_http_wrapper_cannot_bypass_cassette(tmp_path, monkeypatch):
+    class Wrapped(http.client.HTTPConnection):
+        pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Wrapped)
+    block_network(monkeypatch)
+    with vcr.use_cassette(str(tmp_path / "wrapped.yaml"), record_mode="none"):
+        with pytest.raises(CannotOverwriteExistingCassetteException):
+            stdlib_get("http://127.0.0.1:1/test")
+        http.client.HTTPConnection = http.client.HTTPConnection
+    assert http.client.HTTPConnection is Wrapped
+
+
+def test_reset_patchers_restores_current_thread_only(tmp_path):
+    from contextlib import ExitStack
+
+    from vcr.patch import reset_patchers
+
+    urllib3 = pytest.importorskip("urllib3")
+    real = http.client.HTTPConnection, urllib3.HTTPConnectionPool.ConnectionCls
+    with vcr.use_cassette(str(tmp_path / "reset.yaml")):
+        with ExitStack() as stack:
+            for patcher in reset_patchers():
+                stack.enter_context(patcher)
+            assert (http.client.HTTPConnection, urllib3.HTTPConnectionPool.ConnectionCls) == real
+        assert http.client.HTTPConnection is not real[0]
+
+
+def test_no_fallback_after_independent_cassette_exits(tmp_path, monkeypatch):
+    entered = Event()
+    release = Event()
+
+    remaining = str(tmp_path / "remaining.yaml")
+
+    def worker():
+        with vcr.use_cassette(remaining, skip_patchers=["httpx", "aiohttp"]) as cassette:
+            entered.set()
+            assert release.wait(timeout=10)
+            assert len(cassette) == 0
+
+    block_network(monkeypatch)
+    with ThreadPoolExecutor(1) as workers:
+        try:
+            with vcr.use_cassette(str(tmp_path / "first.yaml"), skip_patchers=["aiohttp", "httpx"]):
+                future = workers.submit(worker)
+                assert entered.wait(timeout=5)
+            with pytest.raises(RuntimeError, match="Open a cassette in this thread"):
+                stdlib_get("http://127.0.0.1:1/test")
+        finally:
+            release.set()
+            future.result(timeout=5)
+
+
+def test_stale_connection_after_exit(tmp_path):
+    with vcr.use_cassette(str(tmp_path / "stale.yaml")):
+        conn = http.client.HTTPConnection("example.invalid")
+    with pytest.raises(RuntimeError, match="no active cassette"):
+        conn.request("GET", "/")
+    with (
+        vcr.use_cassette(str(tmp_path / "unrelated.yaml")),
+        pytest.raises(RuntimeError, match="no active cassette"),
+    ):
+        conn.request("GET", "/")
+
+
+def test_httplib2_stays_patched_across_worker_reset_and_nesting(tmp_path, monkeypatch):
+    from vcr.patch import reset_connections
+
+    httplib2 = pytest.importorskip("httplib2")
+    entered = Event()
+    release = Event()
+
+    def worker():
+        with reset_connections():
+            entered.set()
+            assert release.wait(timeout=10)
+
+    def check(cassette):
+        with pytest.raises(CannotOverwriteExistingCassetteException) as exc:
+            httplib2.Http(proxy_info=None).request("https://127.0.0.1:1/test")
+        assert exc.value.cassette is cassette
+
+    block_network(monkeypatch)
+    with (
+        vcr.use_cassette(str(tmp_path / "outer.yaml"), record_mode="none") as outer,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        future = pool.submit(worker)
+        try:
+            assert entered.wait(timeout=5)
+            check(outer)
+            with vcr.use_cassette(str(tmp_path / "inner.yaml"), record_mode="none") as inner:
+                release.set()
+                future.result(timeout=5)
+                check(inner)
+            check(outer)
+        finally:
+            release.set()
+
+
+def test_abandoned_owner_does_not_capture_new_requests(tmp_path):
+    original = http.client.HTTPConnection
+    abandoned = vcr.use_cassette(str(tmp_path / "abandoned.yaml"))
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(abandoned.__enter__).result(timeout=5)
+    try:
+        with pytest.raises(RuntimeError, match="thread that opened this cassette"):
+            _ = http.client.HTTPConnection.cassette
+        with vcr.use_cassette(str(tmp_path / "new.yaml"), skip_patchers=["httpx"]) as cassette:
+            assert http.client.HTTPConnection.cassette is cassette
+    finally:
+        abandoned.__exit__(None, None, None)
+    assert http.client.HTTPConnection is original
+
+
+def test_force_reset_does_not_unpatch_httpx_in_other_threads(tmp_path, httpbin, monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    original = httpx.HTTPTransport.handle_request
+    block_network(monkeypatch)
+    with (
+        vcr.use_cassette(str(tmp_path / "httpx.yaml"), record_mode="none"),
+        ThreadPoolExecutor(1) as workers,
+        force_reset(),
+    ):
+        assert httpx.HTTPTransport.handle_request is original
+        with pytest.raises(CannotOverwriteExistingCassetteException):
+            workers.submit(httpx.get, httpbin.url).result(timeout=5)
