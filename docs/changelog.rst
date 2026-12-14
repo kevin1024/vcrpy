@@ -4,6 +4,11 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - ``force_reset()`` now applies to the calling thread only. Requests made by workers inside a reset still use VCR. This also fixes httplib2 requests going out to the network during playback while another thread records a request.
+    - Fix ``http.client`` bypassing the cassette while another thread makes a real request. Keep the same cassette from ``request()`` or ``putrequest()`` through ``getresponse()``, even if another cassette opens in between.
+    - Fix requests going to the wrong cassette when two threads each open their own. Closing one cassette could also remove the patches while the other was still using them. Once cassettes overlap across threads, each thread making requests needs its own cassette until all of them close. Overlapping threads must use the same custom_patches and skip_patchers.
+    - Fix threads sharing a cassette losing track of how many times a response was played, or playing the same response twice. Also fix overlapping HTTPS requests with urllib3 1.26 (#849)
+    - Keep urllib3 and botocore pools on other threads using the cassette during ``force_reset()``. The calling thread can still make real requests, even if the pool has a cached cassette connection (#1052) - thanks @yeion7
     - Fix a blocking urllib3 pool staying empty after a replayed response is closed without reading it, or fully read with ``read1()``, ``readline()``, ``readlines()`` or ``readinto()``. Only ``read()`` (and ``stream()``, which calls it) returned the connection to the pool (#949)
     - Preserve blank-valued query parameters when matching and filtering requests.
     - Fix ``decode_compressed_response`` emptying some short response bodies, like ``3``, of brotli-compressed responses recorded with aiohttp or urllib3 2 (also under requests). These clients record bodies already decoded, and such a body is also valid brotli data, which decodes to nothing. A brotli body is now only decoded if its length matches the response's ``Content-Length``, when it has one (#1114) - thanks @pylaterreur

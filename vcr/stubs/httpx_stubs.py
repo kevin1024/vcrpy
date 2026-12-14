@@ -106,8 +106,9 @@ def _make_vcr_request(real_request, real_request_body):
 def _vcr_request(cassette, real_request, real_request_body, httpx):
     vcr_request = _make_vcr_request(real_request, real_request_body)
 
-    if cassette.can_play_response_for(vcr_request):
-        return vcr_request, _play_responses(cassette, vcr_request, httpx)
+    response = cassette._try_play_response(vcr_request)
+    if response is not None:
+        return vcr_request, _deserialize_response(response, httpx)
 
     if cassette.write_protected and cassette.filter_request(vcr_request):
         raise CannotOverwriteExistingCassetteException(cassette=cassette, failed_request=vcr_request)
@@ -119,13 +120,6 @@ def _vcr_request(cassette, real_request, real_request_body, httpx):
 
 def _record_responses(cassette, vcr_request, real_response, real_response_content):
     cassette.append(vcr_request, _serialize_response(real_response, real_response_content))
-
-
-def _play_responses(cassette, vcr_request, httpx):
-    vcr_response = cassette.play_response(vcr_request)
-    real_response = _deserialize_response(vcr_response, httpx)
-
-    return real_response
 
 
 async def _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx):
@@ -159,10 +153,10 @@ async def _vcr_handle_async_request(cassette, real_handle_async_request, self, r
     return real_response
 
 
-def vcr_handle_async_request(cassette, real_handle_async_request, httpx):
+def vcr_handle_async_request(get_cassette, real_handle_async_request, httpx):
     @functools.wraps(real_handle_async_request)
     def _inner_handle_async_request(self, real_request):
-        return _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx)
+        return _vcr_handle_async_request(get_cassette(), real_handle_async_request, self, real_request, httpx)
 
     return _inner_handle_async_request
 
@@ -198,9 +192,9 @@ def _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx
     return real_response
 
 
-def vcr_handle_request(cassette, real_handle_request, httpx):
+def vcr_handle_request(get_cassette, real_handle_request, httpx):
     @functools.wraps(real_handle_request)
     def _inner_handle_request(self, real_request):
-        return _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx)
+        return _vcr_handle_request(get_cassette(), real_handle_request, self, real_request, httpx)
 
     return _inner_handle_request

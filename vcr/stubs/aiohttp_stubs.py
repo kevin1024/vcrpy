@@ -22,7 +22,7 @@ from aiohttp.helpers import strip_auth_from_url
 from multidict import CIMultiDict, CIMultiDictProxy, MultiDict
 from yarl import URL
 
-from vcr.errors import CannotOverwriteExistingCassetteException
+from vcr.errors import CannotOverwriteExistingCassetteException, UnhandledHTTPRequestError
 from vcr.request import Request
 from vcr.util import _is_async_iterator, _join_body_chunks
 
@@ -176,7 +176,9 @@ def _deserialize_headers(headers):
 def play_responses(cassette, vcr_request, kwargs):
     history = []
     allow_redirects = kwargs.get("allow_redirects", True)
-    vcr_response = cassette.play_response(vcr_request)
+    vcr_response = cassette._try_play_response(vcr_request)
+    if vcr_response is None:
+        return None
     response = build_response(vcr_request, vcr_response, history)
 
     # If we're following redirects, continue playing until we reach
@@ -193,14 +195,21 @@ def play_responses(cassette, vcr_request, kwargs):
         # there's a matcher that is used to filter by headers).
         vcr_request = Request("GET", str(next_url), None, _serialize_headers(response.request_info.headers))
         vcr_requests = cassette.find_requests_with_most_matches(vcr_request)
-        for vcr_request, *_ in vcr_requests:
-            if cassette.can_play_response_for(vcr_request):
+        for candidate, *_ in vcr_requests:
+            vcr_response = cassette._try_play_response(candidate)
+            if vcr_response is not None:
+                vcr_request = candidate
                 break
+        else:
+            if cassette.write_protected:
+                raise CannotOverwriteExistingCassetteException(cassette=cassette, failed_request=vcr_request)
+            # The first response has already been consumed. Do not repeat the
+            # whole request on the network just because a redirect is missing.
+            raise UnhandledHTTPRequestError(f"No recorded response for redirect to {vcr_request!r}")
 
         # Tack on the response we saw from the redirect into the history
         # list that is added on to the final response.
         history.append(response)
-        vcr_response = cassette.play_response(vcr_request)
         response = build_response(vcr_request, vcr_response, history)
 
     return response
@@ -354,9 +363,10 @@ def _recordable_data(data):
     return dict(fields) if type(data) is dict else fields
 
 
-def vcr_request(cassette, real_request):
+def vcr_request(get_cassette, real_request):
     @functools.wraps(real_request)
     async def new_request(self, method, url, **kwargs):
+        cassette = get_cassette()
         headers = kwargs.get("headers")
         auth = kwargs.get("auth")
         headers = self._prepare_headers(headers)
@@ -397,9 +407,9 @@ def vcr_request(cassette, real_request):
 
         vcr_request = Request(method, str(request_url), _recordable_data(data), _serialize_headers(headers))
 
-        if cassette.can_play_response_for(vcr_request):
+        response = play_responses(cassette, vcr_request, kwargs)
+        if response is not None:
             log.info(f"Playing response for {vcr_request} from cassette")
-            response = play_responses(cassette, vcr_request, kwargs)
             for redirect in response.history:
                 self._cookie_jar.update_cookies(redirect.cookies, redirect.url)
             self._cookie_jar.update_cookies(response.cookies, response.url)

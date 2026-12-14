@@ -56,6 +56,59 @@ Backwards compatible properties:
 -  ``url``: The ``uri`` alias
 -  ``protocol``: The ``scheme`` alias
 
+Sharing a cassette between threads
+----------------------------------
+
+If your code uses a thread pool, open the cassette before starting the
+workers and wait for them to finish before closing it. For example:
+
+.. code:: python
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+    import vcr
+
+    urls = ["https://example.com/?id=1", "https://example.com/?id=2"]
+    with vcr.use_cassette("requests.yaml"):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(requests.get, urls))
+
+If several requests match the same interaction, any one of the workers
+can get that response. Include enough information in your matchers to
+distinguish the requests if it matters which worker gets which response.
+
+If each worker needs its own cassette, open it inside the worker and
+use a different file for each one. For example:
+
+.. code:: python
+
+    def fetch(i):
+        with vcr.use_cassette(f"request-{i}.yaml"):
+            return requests.get(urls[i])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(fetch, range(len(urls))))
+
+Each thread uses the innermost cassette it opened. If only one thread
+opens cassettes, the other threads share its cassette. Once two threads
+have cassettes open at the same time, each thread making a request needs
+its own cassette. This includes workers in a nested thread pool. A thread
+without a cassette gets a ``RuntimeError`` until all the overlapping
+cassettes have closed. This keeps a worker that finishes early from
+recording its next request in another worker's cassette.
+
+VCR still patches HTTP libraries for the whole process. Use the same
+``skip_patchers`` and ``custom_patches`` across overlapping threads.
+``vcr.patch.force_reset()`` temporarily bypasses the built-in HTTP
+patches on the calling thread. A request submitted to a worker from
+inside that block still uses the worker's cassette.
+
+The threading tests cover requests, urllib3, HTTPX and ``http.client``.
+When using ``http.client``, look up ``http.client.HTTPConnection`` or
+``http.client.HTTPSConnection`` inside the cassette. A class imported
+directly before opening it will still make real requests.
+
 Register your own serializer
 ----------------------------
 

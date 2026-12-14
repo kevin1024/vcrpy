@@ -1,15 +1,17 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 import vcr
+from vcr.patch import force_reset
 
 boto3 = pytest.importorskip("boto3")
 
 import botocore  # noqa
 
 try:
-    from botocore import awsrequest  # noqa
+    from botocore import awsrequest
 
     botocore_awsrequest = True
 except ImportError:
@@ -102,6 +104,19 @@ def test_boto_hardcore_mode(tmpdir, iam_client, get_user):
         response = get_user(client=client)
         assert response["User"]["UserName"] == IAM_USER_NAME
         assert cass.all_played
+
+
+def test_force_reset_keeps_other_threads_botocore_pools_patched(tmp_path):
+    pools = (awsrequest.AWSHTTPConnectionPool, awsrequest.AWSHTTPSConnectionPool)
+    original = [pool.ConnectionCls for pool in pools]
+    with (
+        vcr.use_cassette(str(tmp_path / "boto3.yaml")) as cassette,
+        ThreadPoolExecutor(max_workers=1) as worker,
+        force_reset(),
+    ):
+        assert [pool.ConnectionCls for pool in pools] == original
+        for pool in pools:
+            assert worker.submit(getattr, pool, "ConnectionCls").result(timeout=5).cassette is cassette
 
 
 def test_boto3_connection_does_not_outlive_cassette(tmpdir, httpbin):
