@@ -414,14 +414,16 @@ def test_blocking_pool_used_around_cassettes(tmpdir, httpbin, record_mode, uses)
         assert manager.request("GET", url).status == 200
 
     with urllib3.PoolManager(maxsize=1, block=True) as manager:
-        if not isinstance(manager.connection_from_url(url).pool, queue.LifoQueue):
-            pytest.skip("checks urllib3's pool of idle connections")
         for use in uses.split(", "):
             in_cassette = use == "cassette"
             with vcr.use_cassette(path, record_mode=record_mode) if in_cassette else nullcontext():
                 response = manager.request("GET", url, pool_timeout=0.1, timeout=2, retries=False)
             assert response.status == 200
-            assert isinstance(response, VCRHTTPResponse) is in_cassette
+            # urllib3 1.26 wraps the http.client response in its own HTTPResponse.
+            original = getattr(response, "_original_response", None)
+            assert (
+                isinstance(response, VCRHTTPResponse) or isinstance(original, VCRHTTPResponse)
+            ) is in_cassette
 
 
 @pytest.mark.parametrize("record_mode", ["once", "new_episodes", "all"])
