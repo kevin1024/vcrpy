@@ -608,3 +608,37 @@ def test_force_reset_does_not_unpatch_httpx_in_other_threads(tmp_path, httpbin, 
         assert httpx.HTTPTransport.handle_request is original
         with pytest.raises(CannotOverwriteExistingCassetteException):
             workers.submit(httpx.get, httpbin.url).result(timeout=5)
+
+
+def test_worker_exit_keeps_connections_in_use_by_outer_cassette(tmp_path, httpbin, monkeypatch):
+    entered = Event()
+    release = Event()
+    url = httpbin.url + "/uuid"
+    path = str(tmp_path / "outer.yaml")
+
+    def worker():
+        with vcr.use_cassette(str(tmp_path / "worker.yaml")):
+            entered.set()
+            assert release.wait(timeout=10)
+
+    with vcr.use_cassette(path):
+        expected = stdlib_get(url)
+    block_network(monkeypatch)
+    original = http.client.HTTPConnection
+    with vcr.use_cassette(path, record_mode="none") as outer, ThreadPoolExecutor(1) as workers:
+        try:
+            with vcr.use_cassette(str(tmp_path / "inner.yaml")):
+                future = workers.submit(worker)
+                assert entered.wait(timeout=5)
+            # The worker keeps the inner connection class installed here.
+            conn = http.client.HTTPConnection(urlsplit(url).netloc)
+        finally:
+            release.set()
+        future.result(timeout=5)
+        try:
+            conn.request("GET", "/uuid")
+            assert json.loads(conn.getresponse().read()) == expected
+            assert outer.play_count == 1
+        finally:
+            conn.close()
+    assert http.client.HTTPConnection is original

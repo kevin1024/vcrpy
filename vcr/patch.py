@@ -267,14 +267,14 @@ class _CassetteBindings:
         self.lock = threading.RLock()
         self.owners = {}
         self.layers = []
-        self.shared = True
+        self.overlap_depth = 0
 
     def current(self, depth, resets):
         with self.lock:
             stack = self.owners.get(threading.current_thread())
             if depth > len(self.layers) or self.layers[depth - 1].resets is not resets:
                 raise RuntimeError("This connection has no active cassette")
-            if not stack and self.shared:
+            if not stack and not self.overlap_depth:
                 # Workers using a single cassette opened by their caller.
                 owner, stack = next(iter(self.owners.items()))
                 if not owner.is_alive():
@@ -287,10 +287,14 @@ class _CassetteBindings:
 
     def _close_unused_layers(self):
         depth = max((stack[-1].depth for stack in self.owners.values()), default=0)
+        # Another thread may still hold connections created by an overlapping
+        # layer. Only unwind newer, private layers until the last owner exits.
+        if self.owners:
+            depth = max(depth, self.overlap_depth)
         while len(self.layers) > depth:
             self.layers.pop().patches.close()
         if not self.layers:
-            self.shared = True
+            self.overlap_depth = 0
 
     @contextlib.contextmanager
     def use(self, cassette):
@@ -321,7 +325,7 @@ class _CassetteBindings:
                             )
                 # Once owners overlap we cannot safely infer which one an
                 # unbound worker belongs to, even after one owner exits.
-                self.shared = False
+                self.overlap_depth = len(self.layers)
             # Keep the physical patch layer in place for every thread using it,
             # even when the thread that originally installed it exits first.
             binding = _Binding(cassette, len(self.layers))
