@@ -464,6 +464,10 @@ class Cassette:
         ``drop_unused_requests``) are still dropped: the loaded ones are compared
         as they were stored, before hooks such as ``filter_sensitive_data``
         changed them.
+
+        Counts are per occurrence, not per distinct request: another cassette may
+        have written a second response for a request this one also holds, and
+        that response belongs to the file (#1121).
         """
         if not self._path:
             return interactions
@@ -475,36 +479,70 @@ class Cassette:
         except (CassetteNotFoundError, CassetteDecodeError):
             return interactions
 
-        keys, unmatched = self._known_interactions(interactions)
+        keys, known_requests = self._known_interactions(interactions)
         merged = list(interactions)
         for request, response in zip(requests, responses, strict=False):
             if keys is not None:
-                # Deliberately not adding foreign keys here: a cassette may hold
-                # the same request twice (different responses), and those
-                # duplicates belong to the file, not to this cassette.
-                if self._interaction_key(request) in keys:
+                key = self._interaction_key(request)
+                if key is not None and keys[key] > 0:
+                    # One occurrence is accounted for by this cassette; any
+                    # further copy in the file was written by another one.
+                    keys[key] -= 1
                     continue
-            elif any(requests_match(request, loaded, self._match_on) for loaded in unmatched):
+            elif self._consume_known_request(known_requests, request):
                 continue
             merged.append((request, response))
         return merged
 
-    def _known_interactions(self, interactions):
-        """Interactions this cassette already accounts for, as keys when possible.
+    def _consume_known_request(self, known_requests, request):
+        """Drop one known request matching request, and say whether one was found.
 
-        Returns (keys, requests): a set of request keys, or None for keys with the
-        pairwise fallback list, plus the raw loaded requests. A matcher without a
-        key (a custom matcher, body, headers) means no key can be computed, so the
-        caller compares requests one by one instead.
+        One for one, so a repeated request another cassette wrote is not matched
+        against the same known request twice.
         """
-        loaded = [request for request, _ in self._raw_old_interactions]
-        keys = set()
-        for request, _ in list(interactions) + self._raw_old_interactions:
+        for index, known in enumerate(known_requests):
+            if requests_match(request, known, self._match_on):
+                del known_requests[index]
+                return True
+        return False
+
+    def _known_interactions(self, interactions):
+        """Requests this cassette accounts for, one entry per occurrence.
+
+        Returns (keys, requests): a Counter of request keys, or None with a list
+        of raw requests when a matcher has no key, in which case the caller
+        compares requests one by one instead. Occurrences, not distinct
+        requests: a second copy of a request in the file is another cassette's
+        work, unless this cassette loaded the same request twice itself (#1121).
+        """
+        written = collections.Counter()
+        for request, _ in interactions:
             key = self._interaction_key(request)
             if key is None:
-                return None, loaded + [request for request, _ in interactions]
-            keys.add(key)
-        return keys, loaded
+                return None, self._pairwise_known_interactions(interactions)
+            written[key] += 1
+        loaded = collections.Counter()
+        for request, _ in self._raw_old_interactions:
+            key = self._interaction_key(request)
+            if key is None:
+                return None, self._pairwise_known_interactions(interactions)
+            loaded[key] += 1
+        # The interactions being written usually include the loaded ones, so a
+        # request held by both is counted once: the larger of the two counts.
+        return written | loaded, None
+
+    def _pairwise_known_interactions(self, interactions):
+        """Known requests for matchers that have no key, one entry per occurrence."""
+        known = [request for request, _ in interactions]
+        unmatched = list(known)
+        for request, _ in self._raw_old_interactions:
+            for index, other in enumerate(unmatched):
+                if requests_match(request, other, self._match_on):
+                    del unmatched[index]
+                    break
+            else:
+                known.append(request)
+        return known
 
     def _interaction_key(self, request):
         """A hashable key for the requests this cassette considers equal, or None."""

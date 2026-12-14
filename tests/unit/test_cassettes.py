@@ -853,6 +853,78 @@ def test_merging_keeps_repeated_interactions_written_by_another_cassette(tmpdir)
     assert repeated == ["one", "two"]
 
 
+def _two_cassettes_on_one_file(tmpdir, interactions, **options):
+    """Two cassettes loaded from one file before either of them saves."""
+    file = tmpdir.join("shared_cassette.yml")
+    file.write(yaml.dump({"interactions": interactions}))
+    return (
+        file,
+        Cassette.load(path=str(file), record_mode="new_episodes"),
+        Cassette.load(path=str(file), record_mode="new_episodes", **options),
+    )
+
+
+def _saved_responses(file):
+    return [interaction["response"] for interaction in yaml.safe_load(file.read())["interactions"]]
+
+
+def test_saving_keeps_a_second_response_another_cassette_added(tmpdir):
+    # #1121: both cassettes loaded one /x, the first added a second response for
+    # it, and the second used to write only its own view of /x back.
+    interaction = {
+        "request": {"body": "", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file, first, second = _two_cassettes_on_one_file(tmpdir, [interaction])
+    request = Request._from_dict(interaction["request"])
+
+    first.append(request, "two")
+    first._save()
+    assert _saved_responses(file) == ["one", "two"]
+
+    second.append(Request("GET", "http://example.com/y", "", {}), "another")
+    second._save()
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+    second._save(force=True)
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+
+def test_drop_unused_requests_keeps_a_second_response_another_cassette_added(tmpdir):
+    # The occurrence this cassette loaded and did not play is dropped; the
+    # response the other cassette added for the same request is not.
+    interaction = {
+        "request": {"body": "", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file, first, second = _two_cassettes_on_one_file(tmpdir, [interaction], drop_unused_requests=True)
+
+    first.append(Request._from_dict(interaction["request"]), "two")
+    first._save()
+    second._save()
+
+    assert _saved_responses(file) == ["two"]
+
+
+def test_second_response_reaches_the_file_with_pairwise_matching(tmpdir):
+    # The same case when a matcher has no key, so requests are compared pairwise.
+    interaction = {
+        "request": {"body": "one", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file = tmpdir.join("shared_cassette.yml")
+    file.write(yaml.dump({"interactions": [interaction]}))
+    first = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+    second = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+
+    first.append(Request("GET", "http://example.com/x", "one", {}), "two")
+    first._save()
+    second.append(Request("GET", "http://example.com/y", "another", {}), "another")
+    second._save()
+
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+
 def test_merging_a_shared_cassette_does_not_compare_every_pair(tmpdir):
     # Merging must not turn saving a large cassette into a quadratic scan.
     interactions = [
