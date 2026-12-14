@@ -1,4 +1,4 @@
-"""One cassette shared by workers. Join all workers before leaving the cassette."""
+"""Concurrent HTTP requests with shared and independent cassettes."""
 
 import http.client
 import json
@@ -6,6 +6,7 @@ import socket
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
+from urllib.parse import urlsplit
 
 import pytest
 import pytest_httpbin
@@ -26,9 +27,25 @@ def concurrent_get(get, urls):
         return list(workers.map(worker, urls, timeout=30))
 
 
-@pytest.fixture(params=["urllib3", "requests", "httpx"])
+def stdlib_get(url):
+    parts = urlsplit(url)
+    if parts.scheme == "https":
+        context = ssl.create_default_context(cafile=pytest_httpbin.certs.where())
+        conn = http.client.HTTPSConnection(parts.netloc, context=context, timeout=5)
+    else:
+        conn = http.client.HTTPConnection(parts.netloc, timeout=5)
+    try:
+        conn.request("GET", parts.path + ("?" + parts.query if parts.query else ""))
+        return json.loads(conn.getresponse().read())
+    finally:
+        conn.close()
+
+
+@pytest.fixture(params=["urllib3", "requests", "httpx", "http.client"])
 def get(request):
-    if request.param == "requests":
+    if request.param == "http.client":
+        yield stdlib_get
+    elif request.param == "requests":
         requests = pytest.importorskip("requests")
 
         def fetch(url):
@@ -298,9 +315,8 @@ def test_incompatible_patchers_leave_first_cassette_active(tmp_path):
         assert http.client.HTTPConnection.cassette is cassette
 
 
-def test_urllib3_recording_does_not_bypass_httpx(tmp_path, httpbin, monkeypatch):
+def test_replay_during_urllib3_recording(tmp_path, httpbin, get, monkeypatch):
     urllib3 = pytest.importorskip("urllib3")
-    httpx = pytest.importorskip("httpx")
     entered = Event()
     release = Event()
     original = urllib3.connection.HTTPConnection.request
@@ -310,18 +326,17 @@ def test_urllib3_recording_does_not_bypass_httpx(tmp_path, httpbin, monkeypatch)
         assert release.wait(timeout=10)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(urllib3.connection.HTTPConnection, "request", request)
-    path = str(tmp_path / "httpx.yaml")
+    path = str(tmp_path / "replay.yaml")
     url = httpbin.url + "/uuid"
-    with httpx.Client() as client, vcr.use_cassette(path):
-        expected = client.get(url).json()
+    with vcr.use_cassette(path):
+        expected = get(url)
+    monkeypatch.setattr(urllib3.connection.HTTPConnection, "request", request)
 
     def record():
         with vcr.use_cassette(str(tmp_path / "urllib3.yaml")), urllib3.PoolManager() as pool:
             return pool.request("GET", url, retries=False, timeout=5).status
 
     with (
-        httpx.Client() as client,
         vcr.use_cassette(path, record_mode="none"),
         ThreadPoolExecutor(1) as workers,
     ):
@@ -330,7 +345,110 @@ def test_urllib3_recording_does_not_bypass_httpx(tmp_path, httpbin, monkeypatch)
             assert entered.wait(timeout=5)
             with monkeypatch.context() as patches:
                 block_network(patches)
-                assert client.get(url).json() == expected
+                assert get(url) == expected
         finally:
             release.set()
         assert future.result(timeout=5) == 200
+
+
+def test_stdlib_replay_during_reset(tmp_path, httpbin_both, monkeypatch):
+    path = str(tmp_path / "stdlib.yaml")
+    url = httpbin_both.url + "/uuid"
+    with vcr.use_cassette(path):
+        recorded = stdlib_get(url)
+    block_network(monkeypatch)
+    with vcr.use_cassette(path, record_mode="none"), ThreadPoolExecutor(1) as workers, force_reset():
+        assert workers.submit(stdlib_get, url).result(timeout=5) == recorded
+
+
+@pytest.mark.parametrize("method", ["request", "putrequest"])
+def test_request_keeps_its_cassette_until_getresponse(tmp_path, httpbin, monkeypatch, method):
+    outer = str(tmp_path / "outer.yaml")
+    inner = str(tmp_path / "inner.yaml")
+    url = httpbin.url + "/uuid"
+    with vcr.use_cassette(outer):
+        expected = stdlib_get(url)
+    with vcr.use_cassette(inner):
+        assert stdlib_get(url) != expected
+
+    block_network(monkeypatch)
+    with vcr.use_cassette(outer, record_mode="none"), ThreadPoolExecutor(1) as workers:
+        conn = http.client.HTTPConnection(urlsplit(url).netloc)
+        try:
+            workers.submit(getattr(conn, method), "GET", "/uuid").result(timeout=5)
+            if method == "putrequest":
+                workers.submit(conn.endheaders).result(timeout=5)
+            with vcr.use_cassette(inner, record_mode="none") as cassette:
+                response = workers.submit(conn.getresponse).result(timeout=5)
+                assert json.loads(response.read()) == expected
+                assert cassette.play_count == 0
+        finally:
+            conn.close()
+
+
+def test_late_reset_exit_after_cassette(tmp_path):
+    original = http.client.HTTPConnection
+    urllib3 = pytest.importorskip("urllib3")
+    original_urllib3 = urllib3.connection.HTTPConnection
+    window = force_reset()
+    try:
+        with vcr.use_cassette(str(tmp_path / "late.yaml")):
+            window.__enter__()
+    finally:
+        window.__exit__(None, None, None)
+    assert http.client.HTTPConnection is original
+    assert urllib3.connection.HTTPConnection is original_urllib3
+
+
+def test_nested_skip_patchers_keeps_outer_cassette(tmp_path, httpbin, monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    block_network(monkeypatch)
+    with (
+        vcr.use_cassette(str(tmp_path / "outer.yaml"), record_mode="none") as outer,
+        vcr.use_cassette(str(tmp_path / "inner.yaml"), skip_patchers=["httplib", "httpx"]),
+    ):
+        assert http.client.HTTPConnection.cassette is outer
+        with pytest.raises(CannotOverwriteExistingCassetteException) as exc:
+            httpx.get(httpbin.url)
+        assert exc.value.cassette is outer
+
+
+def test_outer_reset_ends_during_inner_cassette(tmp_path):
+    httpx = pytest.importorskip("httpx")
+    original = httpx.HTTPTransport.handle_request
+    with vcr.use_cassette(str(tmp_path / "outer.yaml")):
+        patched = httpx.HTTPTransport.handle_request
+        window = force_reset()
+        window.__enter__()
+        assert httpx.HTTPTransport.handle_request is original
+        with vcr.use_cassette(str(tmp_path / "inner.yaml")):
+            inner = httpx.HTTPTransport.handle_request
+            window.__exit__(None, None, None)
+            assert httpx.HTTPTransport.handle_request is inner
+        assert httpx.HTTPTransport.handle_request is patched
+    assert httpx.HTTPTransport.handle_request is original
+
+
+def test_read_play_count_during_playback(monkeypatch):
+    cassette = vcr.cassette.Cassette("counts")
+    # Isolate claiming distinct responses from the cost of matching them.
+    monkeypatch.setattr(cassette, "_responses", lambda i: iter([(i, "ok")]))
+    start = Barrier(2, timeout=5)
+
+    def play():
+        start.wait()
+        for i in range(2000):
+            cassette.play_response(i)
+
+    with ThreadPoolExecutor(1) as workers:
+        future = workers.submit(play)
+        start.wait()
+        previous = 0
+        for _ in range(100):
+            current = cassette.play_count
+            assert previous <= current <= 2000
+            previous = current
+        future.result(timeout=5)
+    assert cassette.play_count == 2000
+    cassette.rewind()
+    assert cassette.play_count == 0

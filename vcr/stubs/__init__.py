@@ -284,6 +284,7 @@ class VCRConnection:
 
     def request(self, method, url, body=None, headers=None, *args, **kwargs):
         """Persist the request metadata in self._vcr_request"""
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body=body, headers=headers or {})
         log.debug(f"Got {self._vcr_request}")
 
@@ -300,6 +301,7 @@ class VCRConnection:
         to start building up a request.  Usually followed by a bunch
         of putheader() calls.
         """
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body="", headers={})
         log.debug(f"Got {self._vcr_request}")
 
@@ -330,16 +332,17 @@ class VCRConnection:
 
     def getresponse(self, _=False, **kwargs):
         """Retrieve the response"""
+        cassette = self._request_cassette
         response = None
-        if self.cassette.can_play_response_for(self._vcr_request):
+        if cassette.can_play_response_for(self._vcr_request):
             # Another worker may have claimed the last response since the check.
-            response = self.cassette.play_response(self._vcr_request, default=None)
+            response = cassette.play_response(self._vcr_request, default=None)
         if response is not None:
             log.info(f"Playing response for {self._vcr_request} from cassette")
         else:
-            if self.cassette.write_protected and self.cassette.filter_request(self._vcr_request):
+            if cassette.write_protected and cassette.filter_request(self._vcr_request):
                 raise CannotOverwriteExistingCassetteException(
-                    cassette=self.cassette,
+                    cassette=cassette,
                     failed_request=self._vcr_request,
                 )
 
@@ -373,7 +376,7 @@ class VCRConnection:
                 "headers": serialize_headers(response),
                 "body": {"string": response_data},
             }
-            self.cassette.append(self._vcr_request, response)
+            cassette.append(self._vcr_request, response)
         return VCRHTTPResponse(response, self._vcr_request.uri)
 
     def set_debuglevel(self, *args, **kwargs):
@@ -393,12 +396,12 @@ class VCRConnection:
             self._deferred_connect = (args, kwargs)
             return
 
-        if self.cassette.can_play_response_for(self._vcr_request):
+        if self._request_cassette.can_play_response_for(self._vcr_request):
             # We already have a response we are going to play, don't
             # actually connect
             return
 
-        if self.cassette.write_protected:
+        if self._request_cassette.write_protected:
             # Cassette is write-protected, don't actually connect
             return
 

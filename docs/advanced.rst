@@ -97,9 +97,10 @@ cassette rather than guessing which one to use.
 
 VCR still patches HTTP libraries for the whole process. Use the same
 ``skip_patchers`` and ``custom_patches`` across overlapping threads.
-These examples work with requests, urllib3 and HTTPX. Avoid using
-``http.client`` directly in another thread while recording. VCR
-temporarily restores its real connection classes to make real requests.
+The threading tests cover requests, urllib3, HTTPX and ``http.client``.
+When using ``http.client``, look up ``http.client.HTTPConnection`` or
+``http.client.HTTPSConnection`` inside the cassette. A class imported
+directly before opening it will still make real requests.
 
 Register your own serializer
 ----------------------------

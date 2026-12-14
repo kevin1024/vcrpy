@@ -238,7 +238,8 @@ class Cassette:
 
     @property
     def play_count(self):
-        return sum(self.play_counts.values())
+        with self._playback_lock:
+            return sum(self.play_counts.values())
 
     @property
     def all_played(self):
@@ -335,7 +336,8 @@ class Cassette:
         )
 
     def rewind(self):
-        self.play_counts = collections.Counter()
+        with self._playback_lock:
+            self.play_counts = collections.Counter()
 
     def find_requests_with_most_matches(self, request):
         """
