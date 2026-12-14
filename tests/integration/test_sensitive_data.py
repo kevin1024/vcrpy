@@ -62,8 +62,8 @@ def fetch(request):
 @pytest.mark.parametrize("serializer", ["yaml", "json"])
 @pytest.mark.parametrize("endpoint", ["get", "gzip", "deflate", "brotli"])
 def test_sensitive_response_round_trip(tmp_path, httpbin, fetch, serializer, endpoint, monkeypatch):
-    if endpoint == "brotli":
-        pytest.importorskip("brotli")
+    if endpoint == "brotli" and vcr.filters.brotli is None:
+        pytest.skip("no brotli decoder")
     path = tmp_path / f"data.{serializer}"
     url = f"{httpbin.url}/{endpoint}"
     recorder = vcr.VCR(
@@ -162,8 +162,9 @@ def test_json_post_with_charset_matches_after_filtering(tmp_path, httpbin, clien
     with recorder.use_cassette(str(path)):
         assert send(MARKER).status_code == 204
     assert MARKER.encode() not in path.read_bytes()
+    with vcr.use_cassette(str(path), record_mode="none") as saved:
+        assert json.loads(saved.requests[0].body) == {"other": "keep"}
     with recorder.use_cassette(str(path), record_mode="none") as cassette:
-        assert json.loads(cassette.requests[0].body) == {"other": "keep"}
         assert send("different-token").status_code == 204
         assert cassette.play_count == 1
 
