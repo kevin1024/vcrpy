@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 import yaml
 
+import vcr
 import vcr.cassette as cassette_module
 from vcr import matchers as vcr_matchers
 from vcr.cassette import Cassette
@@ -957,6 +958,88 @@ def test_second_response_reaches_the_file_with_pairwise_matching(tmpdir):
     second._save()
 
     assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+
+def test_a_filtered_port_placeholder_survives_repeated_saves(tmpdir):
+    # filter_sensitive_data stores the port as <PORT>, which urlparse can't read
+    # as a port. Both sides of the merge are stored forms, so the placeholder
+    # must not raise while the cassette is saved (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    recorder = vcr.VCR(
+        record_mode="new_episodes",
+        filter_sensitive_data={"<PORT>": "12345"},
+    )
+    for name in ("x", "y"):
+        with recorder.use_cassette(path) as cassette:
+            cassette.append(Request("GET", "http://localhost:12345/" + name, "", {}), name)
+
+    with recorder.use_cassette(path) as cassette:
+        assert cassette.responses == ["x", "y"]
+
+
+def test_drop_unused_requests_with_a_filtered_port_placeholder(tmpdir):
+    # drop_unused_requests drops the loaded requests it did not play. With
+    # filter_sensitive_data the stored form holds <PORT>, so the comparison has
+    # to be made in that form, or the played request looks unused (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    record = vcr.VCR(record_mode="new_episodes", filter_sensitive_data={"<PORT>": "12345"})
+    drop = vcr.VCR(
+        record_mode="new_episodes",
+        filter_sensitive_data={"<PORT>": "12345"},
+        drop_unused_requests=True,
+    )
+    with record.use_cassette(path) as cassette:
+        cassette.append(Request("GET", "http://localhost:12345/x", "", {}), "x")
+        cassette.append(Request("GET", "http://localhost:12345/y", "", {}), "y")
+
+    with drop.use_cassette(path) as cassette:
+        assert cassette.play_response(Request("GET", "http://localhost:12345/x", "", {})) == "x"
+
+    saved = yaml.safe_load(tmpdir.join("shared_cassette.yml").read())["interactions"]
+    assert [interaction["request"]["uri"] for interaction in saved] == ["http://localhost:<PORT>/x"]
+
+
+def test_after_load_hook_change_is_not_another_cassettes_interaction(tmpdir):
+    # An after_load hook may change a request in place. The merge compares the
+    # request as it was stored, so the changed one replaces it instead of the
+    # stored one being kept as if another cassette had written it (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    with Cassette.use(path=path) as cassette:
+        cassette.append(Request("GET", "http://example.com/old", "", {}), "one")
+
+    def rename(request, response):
+        request.uri = request.uri.replace("/old", "/new")
+        return request, response
+
+    with Cassette.use(path=path, record_mode="new_episodes", after_load_interaction=rename) as cassette:
+        cassette.append(Request("GET", "http://example.com/y", "", {}), "two")
+
+    with Cassette.use(path=path) as cassette:
+        assert [request.path for request in cassette.requests] == ["/new", "/y"]
+
+
+def test_dropping_an_interaction_twice_keeps_another_cassettes_response(tmpdir):
+    # drop_unused_requests saves even when it has nothing to write, and the
+    # second save must not drop the occurrence the first one already dropped
+    # from the file: that occurrence is gone, and the file may hold another
+    # cassette's response for the same request (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+
+    def load(**options):
+        return Cassette.load(path=path, record_mode="new_episodes", **options)
+
+    def record(cassette, response):
+        cassette.append(Request("GET", "http://example.com/x", "", {}), response)
+        cassette._save()
+
+    record(load(), "one")
+    first, second = load(), load(drop_unused_requests=True)
+    record(first, "two")
+
+    second._save()
+    assert load().responses == ["two"]
+    second._save()
+    assert load().responses == ["two"]
 
 
 def test_merging_a_shared_cassette_does_not_compare_every_pair(tmpdir):

@@ -46,6 +46,20 @@ def _interactions_to_dict(interactions):
     }
 
 
+def _requests_match_stored(request, stored_request, match_on):
+    """``requests_match`` that tolerates a request whose URI can't be parsed.
+
+    A request read from a cassette can hold a ``filter_sensitive_data``
+    placeholder where its port belongs (``http://localhost:<PORT>/``), and the
+    URL parser rejects that port. In that case compare the text instead, which
+    is what is on both sides of the merge.
+    """
+    try:
+        return requests_match(request, stored_request, match_on)
+    except ValueError:
+        return request.method == stored_request.method and request.uri == stored_request.uri
+
+
 class CassetteContextDecorator:
     """Context manager/decorator that handles installing the cassette and
     removing cassettes.
@@ -235,7 +249,12 @@ class Cassette:
         # filter_sensitive_data hides values after the user's save hooks and
         # restores them before the user's load hooks, so those see real values.
         self._before_save_interaction = _hooks(before_save_interaction)
-        self._after_load_interaction = _hooks(after_load_interaction)
+        after_load_hooks = _hooks(after_load_interaction)
+        # A user hook may change a loaded request in place, so the stored copy the
+        # merge compares against has to be made first. filter_sensitive_data's own
+        # hook returns new objects, so it needs no copy.
+        self._copy_loaded_requests = bool(after_load_hooks)
+        self._after_load_interaction = after_load_hooks
         if filter_sensitive_data:
             hide, restore = sensitive_data_hooks(filter_sensitive_data)
             self._before_save_interaction.append(hide)
@@ -253,8 +272,10 @@ class Cassette:
         # Subsets of self.data to store old and played interactions
         self._old_interactions = []
         self._played_interactions = []
-        # Interactions read from the file, before the after_load hooks ran.
-        self._raw_old_interactions = []
+        # Interactions this cassette knows are in the file, in the form they are
+        # stored there: the loaded ones as they were on disk, before the
+        # after_load hooks ran, then the ones this cassette last wrote.
+        self._known_file_interactions = []
         # Number of entries at the start of self.data that came from the file
         self._loaded_count = 0
 
@@ -450,9 +471,37 @@ class Cassette:
         else:
             return
 
-        interactions = self._merge_foreign_interactions(interactions)
-        self._persist(_interactions_to_dict(interactions))
+        # Hooks first: the merge compares the file against the interactions as
+        # they will be stored, and what is written is what this cassette then
+        # knows it has in the file.
+        interactions = self._stored_interactions(interactions)
+        merged = self._merge_foreign_interactions(interactions)
+        self._persist(merged)
+        self._known_file_interactions = interactions
         self.dirty = False
+
+    def _stored_interactions(self, interactions):
+        """Interactions as they will be stored, after the ``before_save`` hooks.
+
+        Hooks get copies, so they cannot change the interactions in memory. The
+        result is also what the cassette knows it put in the file, so the merge
+        compares stored forms on both sides: a hook such as
+        ``filter_sensitive_data`` that replaces a port with ``<PORT>`` is applied
+        here, not after the merge.
+        """
+        if not self._before_save_interaction:
+            return list(interactions)
+        saved = []
+        for request, response in interactions:
+            interaction = _run_hooks(
+                self._before_save_interaction,
+                copy.deepcopy(request),
+                copy.deepcopy(response),
+                self,
+            )
+            if interaction is not None:
+                saved.append(interaction)
+        return saved
 
     def _merge_foreign_interactions(self, interactions):
         """Keep interactions another cassette wrote to the same file.
@@ -463,9 +512,10 @@ class Cassette:
         neither loaded nor is writing.
 
         Interactions this cassette loaded but deliberately dropped (for example
-        ``drop_unused_requests``) are still dropped: the loaded ones are compared
-        as they were stored, before hooks such as ``filter_sensitive_data``
-        changed them.
+        ``drop_unused_requests``) are still dropped: the known ones are the
+        requests as the file stores them, and the interactions being written
+        have had the ``before_save`` hooks applied already, so both sides are
+        compared in stored form.
 
         Counts are per occurrence, not per distinct request: another cassette may
         have written a second response for a request this one also holds, and
@@ -503,7 +553,7 @@ class Cassette:
         against the same known request twice.
         """
         for index, known in enumerate(known_requests):
-            if requests_match(request, known, self._match_on):
+            if _requests_match_stored(request, known, self._match_on):
                 del known_requests[index]
                 return True
         return False
@@ -523,23 +573,23 @@ class Cassette:
             if key is None:
                 return None, self._pairwise_known_interactions(interactions)
             written[key] += 1
-        loaded = collections.Counter()
-        for request, _ in self._raw_old_interactions:
+        known = collections.Counter()
+        for request, _ in self._known_file_interactions:
             key = self._interaction_key(request)
             if key is None:
                 return None, self._pairwise_known_interactions(interactions)
-            loaded[key] += 1
-        # The interactions being written usually include the loaded ones, so a
+            known[key] += 1
+        # The interactions being written usually include the known ones, so a
         # request held by both is counted once: the larger of the two counts.
-        return written | loaded, None
+        return written | known, None
 
     def _pairwise_known_interactions(self, interactions):
         """Known requests for matchers that have no key, one entry per occurrence."""
         known = [request for request, _ in interactions]
         unmatched = list(known)
-        for request, _ in self._raw_old_interactions:
+        for request, _ in self._known_file_interactions:
             for index, other in enumerate(unmatched):
-                if requests_match(request, other, self._match_on):
+                if _requests_match_stored(request, other, self._match_on):
                     del unmatched[index]
                     break
             else:
@@ -553,26 +603,18 @@ class Cassette:
             key_part = _MATCHER_KEYS.get(matcher)
             if key_part is None:
                 return None
-            parts.append(key_part(request))
+            try:
+                parts.append(key_part(request))
+            except ValueError:
+                # A stored request can hold a filter_sensitive_data placeholder
+                # where its port belongs (<PORT>), which urlparse rejects. Its
+                # text still identifies it: both sides of the merge are stored
+                # forms, so the same placeholder appears on both.
+                return ("unparsed", request.method, request.uri)
         return tuple(parts)
 
-    def _persist(self, cassette_dict):
-        if self._before_save_interaction:
-            interactions = []
-            for request, response in zip(cassette_dict["requests"], cassette_dict["responses"], strict=True):
-                # Hooks get copies, so they can't change the interactions in memory.
-                interaction = _run_hooks(
-                    self._before_save_interaction,
-                    copy.deepcopy(request),
-                    copy.deepcopy(response),
-                    self,
-                )
-                if interaction is not None:
-                    interactions.append(interaction)
-            cassette_dict = {
-                "requests": [request for request, _ in interactions],
-                "responses": [response for _, response in interactions],
-            }
+    def _persist(self, interactions):
+        cassette_dict = _interactions_to_dict(interactions)
         if self._metadata:
             cassette_dict = {**cassette_dict, "metadata": self._metadata}
         self._persister.save_cassette(self._path, cassette_dict, serializer=self._serializer)
@@ -584,7 +626,16 @@ class Cassette:
                 self._path,
                 serializer=self._serializer,
             )
-            self._raw_old_interactions = list(zip(requests, responses, strict=False))
+            # An after_load hook may change a request in place, and the merge
+            # still has to recognize the request as it was stored.
+            if self._copy_loaded_requests:
+                known_file_interactions = [
+                    (copy.deepcopy(request), response)
+                    for request, response in zip(requests, responses, strict=False)
+                ]
+            else:
+                known_file_interactions = list(zip(requests, responses, strict=False))
+            self._known_file_interactions = known_file_interactions
             for request, response in zip(requests, responses, strict=False):
                 interaction = _run_hooks(self._after_load_interaction, request, response, self)
                 if interaction is None:
