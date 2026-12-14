@@ -109,6 +109,45 @@ When using ``http.client``, look up ``http.client.HTTPConnection`` or
 ``http.client.HTTPSConnection`` inside the cassette. A class imported
 directly before opening it will still make real requests.
 
+Running a Python subprocess
+---------------------------
+
+If your test starts a new Python interpreter, opening a cassette in the
+test won't record requests made by the child. Install VCR.py in the
+child's virtualenv and open the cassette where the requests are made.
+
+For example, if your script calls ``myapp.main()``, you can use a small
+wrapper called ``record_child.py`` for the test.
+
+.. code:: python
+
+    import sys
+    import vcr
+
+    cassette = sys.argv.pop(1)
+    with vcr.use_cassette(cassette):
+        from myapp import main
+        result = main()
+    sys.exit(result)
+
+Pass the wrapper an absolute path so it can find the cassette even if
+the child runs in a different directory.
+
+.. code:: python
+
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    cassette = Path("cassettes/child.yaml").resolve()
+    wrapper = Path("record_child.py").resolve()
+    subprocess.run([sys.executable, str(wrapper), str(cassette)], check=True)
+
+If the child uses a separate virtualenv, replace ``sys.executable`` with
+the path to its Python interpreter. Give each process that records
+requests its own cassette file so they don't overwrite each other's
+recordings.
+
 Register your own serializer
 ----------------------------
 
@@ -216,28 +255,54 @@ Finally, register your method with VCR to use your new request matcher.
 Register your own cassette persister
 ------------------------------------
 
-Create your own persistence class, see the example below:
-
-Your custom persister must implement both ``load_cassette`` and ``save_cassette``
-methods.  The ``load_cassette`` method must return a deserialized cassette or raise
-either ``CassetteNotFoundError`` if no cassette is found, or ``CassetteDecodeError``
-if the cassette cannot be successfully deserialized.
-
-Once the persister class is defined, register with VCR like so...
+If your cassettes are getting large, you can compress the whole file
+with a custom persister. VCR runs your filters before it saves the
+cassette, so compressing the file doesn't change what your filters see.
+The same persister works with YAML and JSON.
 
 .. code:: python
 
+    import gzip
+    from pathlib import Path
+
     import vcr
+    from vcr.persisters.filesystem import CassetteNotFoundError
+    from vcr.serialize import deserialize, serialize
+
+    class GzipPersister:
+        @staticmethod
+        def load_cassette(cassette_path, serializer):
+            try:
+                data = Path(cassette_path).read_bytes()
+            except FileNotFoundError as exc:
+                raise CassetteNotFoundError(cassette_path) from exc
+            return deserialize(gzip.decompress(data).decode("utf-8"), serializer)
+
+        @staticmethod
+        def save_cassette(cassette_path, cassette_dict, serializer):
+            path = Path(cassette_path)
+            data = serialize(cassette_dict, serializer).encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(data, mtime=0))
+
     my_vcr = vcr.VCR()
+    my_vcr.register_persister(GzipPersister)
 
-    class CustomerPersister:
-        # implement Persister methods...
+    with my_vcr.use_cassette("cassettes/search.yaml.gz"):
+        ...
 
-    my_vcr.register_persister(CustomPersister)
+``load_cassette`` returns the result of ``deserialize`` and raises
+``CassetteNotFoundError`` for a missing file. If a persister raises
+``CassetteDecodeError``, VCR treats the cassette as empty and may
+overwrite it when recording. This example lets gzip errors propagate
+so a damaged file won't be overwritten.
 
-You can also use a persister for a single cassette::
+You can also pass the persister to a single cassette without registering
+it. Use the same persister and serializer when you play it back.
 
-    with my_vcr.use_cassette('fixtures/vcr_cassettes/synopsis.yaml', persister=CustomPersister):
+.. code:: python
+
+    with vcr.use_cassette("search.json.gz", serializer="json", persister=GzipPersister):
         ...
 
 Filter sensitive data from the request
