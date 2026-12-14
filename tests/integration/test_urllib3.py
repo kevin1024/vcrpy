@@ -5,12 +5,14 @@
 import json
 import queue
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import pytest
 import pytest_httpbin
 
 import vcr
+from vcr.errors import CannotOverwriteExistingCassetteException
 from vcr.patch import force_reset
 from vcr.stubs import VCRHTTPResponse
 from vcr.stubs.urllib3_stubs import VCRRequestsHTTPSConnection
@@ -186,6 +188,64 @@ def test_urllib3_force_reset():
         assert conn.VerifiedHTTPSConnection is first_cassette_VerifiedHTTPSConnection
 
 
+def test_force_reset_only_bypasses_pool_requests_on_the_calling_thread(tmp_path, httpbin):
+    def get():
+        return pool.request("GET", httpbin.url, retries=False, timeout=3, pool_timeout=2)
+
+    with (
+        urllib3.PoolManager(maxsize=1, block=True) as pool,
+        ThreadPoolExecutor(max_workers=1) as worker,
+        vcr.use_cassette(str(tmp_path / "empty.yaml"), record_mode="none"),
+    ):
+        with force_reset():
+            assert get().status == 200
+            with pytest.raises(CannotOverwriteExistingCassetteException):
+                worker.submit(get).result(timeout=5)
+        with pytest.raises(CannotOverwriteExistingCassetteException):
+            get()
+
+
+def test_force_reset_bypasses_a_cached_cassette_connection(tmp_path, httpbin):
+    with (
+        urllib3.PoolManager(maxsize=1, block=True) as pool,
+        vcr.use_cassette(str(tmp_path / "record.yaml")) as cassette,
+    ):
+        pool.request("GET", httpbin.url, pool_timeout=2)
+        with force_reset():
+            assert pool.request("GET", httpbin.url + "/get", pool_timeout=2).status == 200
+        assert len(cassette) == 1
+        pool.request("GET", httpbin.url + "/get", pool_timeout=2)
+        assert len(cassette) == 2
+
+
+def test_nested_force_reset_keeps_inner_cassette_active(tmp_path):
+    pool = urllib3.HTTPSConnectionPool
+    original = pool.ConnectionCls
+    with vcr.use_cassette(str(tmp_path / "outer.yaml")) as outer:
+        with force_reset():
+            with force_reset():
+                assert pool.ConnectionCls is original
+            with vcr.use_cassette(str(tmp_path / "inner.yaml")) as inner:
+                assert pool.ConnectionCls.cassette is inner
+            assert pool.ConnectionCls is original
+        assert pool.ConnectionCls.cassette is outer
+    assert pool.ConnectionCls is original
+
+
+def test_cassette_exit_removes_connections_from_two_threads(tmp_path):
+    def borrow_and_return():
+        pool._put_conn(pool._get_conn(timeout=2))
+
+    with urllib3.HTTPConnectionPool("example.invalid", maxsize=2) as pool:
+        with vcr.use_cassette(str(tmp_path / "pool.yaml")), ThreadPoolExecutor(max_workers=1) as worker:
+            first = pool._get_conn(timeout=2)
+            worker.submit(borrow_and_return).result(timeout=5)
+            pool._put_conn(first)
+        connection = pool._get_conn(timeout=2)
+        assert type(connection) is pool.ConnectionCls
+        pool._put_conn(connection)
+
+
 def test_repeated_headers(tmpdir, httpbin_both, verify_pool_mgr):
     # A header sent more than once keeps every value (#947).
     url = httpbin_both.url + "/response-headers?Link=a&Link=b"
@@ -272,6 +332,52 @@ def test_reading_the_body_returns_the_connection(tmpdir, httpbin, record_mode, r
 
 
 @pytest.mark.parametrize("record_mode", ["all", "none"])
+@pytest.mark.parametrize("finish", ["close", "read1", "readline", "readlines", "readinto"])
+def test_finishing_the_body_another_way_returns_the_connection(tmpdir, httpbin, record_mode, finish):
+    # Like test_reading_the_body_returns_the_connection, but the body is
+    # finished by closing the response or by another read method. Before
+    # this fix only read() (and stream(), which calls it) returned the
+    # connection; close() and the other reads left a blocking pool empty (#949).
+    path = str(tmpdir.join("finish_body.yaml"))
+    urls = [f"{httpbin.url}/get?request={number}" for number in range(2)]
+    with vcr.use_cassette(path), urllib3.PoolManager() as manager:
+        for url in urls:
+            assert manager.request("GET", url).status == 200
+
+    with (
+        vcr.use_cassette(path, record_mode=record_mode) as cassette,
+        urllib3.PoolManager(maxsize=1, block=True) as manager,
+    ):
+        if not isinstance(manager.connection_from_url(httpbin.url).pool, queue.LifoQueue):
+            pytest.skip("checks urllib3's pool of idle connections")
+        for url in urls:
+            response = manager.request(
+                "GET",
+                url,
+                preload_content=False,
+                pool_timeout=0.1,
+                timeout=2,
+                retries=False,
+            )
+            if finish == "close":
+                response.close()
+            elif finish == "read1":
+                response.read1()
+            elif finish == "readline":
+                # One readline() only reads one line of httpbin's
+                # pretty-printed JSON, so read lines until EOF.
+                while response.readline():
+                    pass
+            elif finish == "readlines":
+                response.readlines()
+            elif finish == "readinto":
+                response.readinto(bytearray(65536))
+            assert response.status == 200
+
+        assert cassette.play_count == (2 if record_mode == "none" else 0)
+
+
+@pytest.mark.parametrize("record_mode", ["all", "none"])
 @pytest.mark.parametrize("finish", ["read", "stream", "release_conn"])
 def test_finishing_a_response_after_its_cassette(tmpdir, httpbin, record_mode, finish):
     # The cassette's connection mustn't go back into the pool once the cassette has exited.
@@ -308,14 +414,16 @@ def test_blocking_pool_used_around_cassettes(tmpdir, httpbin, record_mode, uses)
         assert manager.request("GET", url).status == 200
 
     with urllib3.PoolManager(maxsize=1, block=True) as manager:
-        if not isinstance(manager.connection_from_url(url).pool, queue.LifoQueue):
-            pytest.skip("checks urllib3's pool of idle connections")
         for use in uses.split(", "):
             in_cassette = use == "cassette"
             with vcr.use_cassette(path, record_mode=record_mode) if in_cassette else nullcontext():
                 response = manager.request("GET", url, pool_timeout=0.1, timeout=2, retries=False)
             assert response.status == 200
-            assert isinstance(response, VCRHTTPResponse) is in_cassette
+            # urllib3 1.26 wraps the http.client response in its own HTTPResponse.
+            original = getattr(response, "_original_response", None)
+            assert (
+                isinstance(response, VCRHTTPResponse) or isinstance(original, VCRHTTPResponse)
+            ) is in_cassette
 
 
 @pytest.mark.parametrize("record_mode", ["once", "new_episodes", "all"])

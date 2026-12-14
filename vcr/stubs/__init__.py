@@ -53,8 +53,20 @@ def parse_headers(header_list):
     header_string = b""
     for key, values in header_list.items():
         for v in values:
-            header_string += key.encode("utf-8") + b":" + v.encode("utf-8") + b"\r\n"
+            header_string += _encode_header(key) + b":" + _encode_header(v) + b"\r\n"
     return compat.get_httpmessage(header_string)
+
+
+def _encode_header(text):
+    # http.client decodes header bytes as ISO-8859-1, so that is what the
+    # recorded strings are; encoding them the same way gives the client back
+    # the exact value it got from the server. A string that can't be encoded
+    # that way didn't come from http.client (e.g. a cassette recorded with
+    # another library or written by hand), so keep encoding it as UTF-8.
+    try:
+        return text.encode("iso-8859-1")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
 
 
 def serialize_headers(response):
@@ -110,27 +122,38 @@ class VCRHTTPResponse(HTTPResponse):
         # self.closed from the superclass
         return self._closed
 
-    def read(self, *args, decode_content=None, **kwargs):
-        data = self._content.read(*args, **kwargs)
+    def _release_if_consumed(self):
         if self._content.tell() == len(self.recorded_response["body"]["string"]):
             # urllib3 returns the connection to its pool once the body is read (#949).
             self.release_conn()
+
+    def read(self, *args, decode_content=None, **kwargs):
+        data = self._content.read(*args, **kwargs)
+        self._release_if_consumed()
         return data
 
     def read1(self, *args, **kwargs):
-        return self._content.read1(*args, **kwargs)
+        data = self._content.read1(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readall(self):
-        return self._content.readall()
+        return self.read()
 
     def readinto(self, *args, **kwargs):
-        return self._content.readinto(*args, **kwargs)
+        data = self._content.readinto(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readline(self, *args, **kwargs):
-        return self._content.readline(*args, **kwargs)
+        data = self._content.readline(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readlines(self, *args, **kwargs):
-        return self._content.readlines(*args, **kwargs)
+        data = self._content.readlines(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def seekable(self):
         return self._content.seekable()
@@ -145,6 +168,11 @@ class VCRHTTPResponse(HTTPResponse):
         return self._content.seek(*args, **kwargs)
 
     def close(self):
+        # urllib3 returns the connection to its pool when the response is
+        # closed, even if the body was never read (#949). release_conn() is
+        # a no-op if the body was already fully read, so this is safe to
+        # call after read() too.
+        self.release_conn()
         self._closed = True
         return True
 
@@ -256,6 +284,7 @@ class VCRConnection:
 
     def request(self, method, url, body=None, headers=None, *args, **kwargs):
         """Persist the request metadata in self._vcr_request"""
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body=body, headers=headers or {})
         log.debug(f"Got {self._vcr_request}")
 
@@ -272,6 +301,7 @@ class VCRConnection:
         to start building up a request.  Usually followed by a bunch
         of putheader() calls.
         """
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body="", headers={})
         log.debug(f"Got {self._vcr_request}")
 
@@ -302,16 +332,14 @@ class VCRConnection:
 
     def getresponse(self, _=False, **kwargs):
         """Retrieve the response"""
-        # Check to see if the cassette has a response for this request. If so,
-        # then return it
-        if self.cassette.can_play_response_for(self._vcr_request):
+        cassette = self._request_cassette
+        response = cassette._try_play_response(self._vcr_request)
+        if response is not None:
             log.info(f"Playing response for {self._vcr_request} from cassette")
-            response = self.cassette.play_response(self._vcr_request)
-            return VCRHTTPResponse(response, self._vcr_request.uri)
         else:
-            if self.cassette.write_protected and self.cassette.filter_request(self._vcr_request):
+            if cassette.write_protected and cassette.filter_request(self._vcr_request):
                 raise CannotOverwriteExistingCassetteException(
-                    cassette=self.cassette,
+                    cassette=cassette,
                     failed_request=self._vcr_request,
                 )
 
@@ -321,9 +349,9 @@ class VCRConnection:
             log.info(f"{self._vcr_request} not in cassette, sending to real server")
             # This is imported here to avoid circular import.
             # TODO(@IvanMalison): Refactor to allow normal import.
-            from vcr.patch import force_reset
+            from vcr.patch import reset_connections
 
-            with force_reset():
+            with reset_connections():
                 if self.__dict__.get("_deferred_connect"):
                     args, kwargs = self._deferred_connect
                     self._deferred_connect = None
@@ -345,7 +373,7 @@ class VCRConnection:
                 "headers": serialize_headers(response),
                 "body": {"string": response_data},
             }
-            self.cassette.append(self._vcr_request, response)
+            cassette.append(self._vcr_request, response)
         return VCRHTTPResponse(response, self._vcr_request.uri)
 
     def set_debuglevel(self, *args, **kwargs):
@@ -365,18 +393,18 @@ class VCRConnection:
             self._deferred_connect = (args, kwargs)
             return
 
-        if self.cassette.can_play_response_for(self._vcr_request):
+        if self._request_cassette.can_play_response_for(self._vcr_request):
             # We already have a response we are going to play, don't
             # actually connect
             return
 
-        if self.cassette.write_protected:
+        if self._request_cassette.write_protected:
             # Cassette is write-protected, don't actually connect
             return
 
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             return self.real_connection.connect(*args, **kwargs)
 
         self._sock = VCRFakeSocket()
@@ -398,9 +426,9 @@ class VCRConnection:
         # need to temporarily reset here because the real connection
         # inherits from the thing that we are mocking out.  Take out
         # the reset if you want to see what I mean :)
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             self.real_connection = self._baseclass(*args, **kwargs)
 
         self._sock = None
