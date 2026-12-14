@@ -356,6 +356,23 @@ def test_cassette_use_called_without_path_uses_function_to_generate_path():
     function_name()
 
 
+def test_cassette_unpatches_after_persister_save_fails(tmp_path):
+    original_connection = httplib.HTTPConnection
+    persister = mock.Mock()
+    persister.load_cassette.side_effect = CassetteNotFoundError
+    persister.save_cassette.side_effect = OSError("save failed")
+    context = Cassette.use(path=str(tmp_path / "cassette.yaml"), persister=persister)
+
+    with pytest.raises(OSError, match="save failed") as exc_info, context as cassette:
+        assert httplib.HTTPConnection is not original_connection
+        cassette.dirty = True
+
+    assert exc_info.traceback
+    assert httplib.HTTPConnection is original_connection
+    with context:
+        assert httplib.HTTPConnection is not original_connection
+
+
 def test_path_transformer_with_function_path():
     def path_transformer(path):
         return os.path.join("a", path)
@@ -612,6 +629,23 @@ def test_filter_sensitive_data_accepts_non_string_values():
     requests, responses = _MemoryPersister.cassettes[path]
     assert requests[0].uri == "http://example.com:<PORT>/"
     assert responses[0]["body"]["string"] == b"port <PORT>"
+
+
+def test_filter_sensitive_data_saves_and_loads_a_port_placeholder_in_a_file(tmpdir):
+    path = str(tmpdir.join("sensitive-port.yml"))
+    response = {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"port 8080"}}
+    cassette = Cassette(path, filter_sensitive_data={"<PORT>": 8080})
+    cassette.append(Request("GET", "http://example.com:8080/", "", {}), response)
+    cassette._save()
+
+    with open(path) as f:
+        assert "uri: http://example.com:<PORT>/" in f.read()
+
+    loaded = Cassette.load(path=path, filter_sensitive_data={"<PORT>": 8080})
+    request, loaded_response = loaded.data[0]
+    assert request.uri == "http://example.com:8080/"
+    assert request.port == 8080
+    assert loaded_response["body"]["string"] == b"port 8080"
 
 
 def _hooked_cassette(path, **kwargs):

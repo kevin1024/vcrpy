@@ -53,8 +53,20 @@ def parse_headers(header_list):
     header_string = b""
     for key, values in header_list.items():
         for v in values:
-            header_string += key.encode("utf-8") + b":" + v.encode("utf-8") + b"\r\n"
+            header_string += _encode_header(key) + b":" + _encode_header(v) + b"\r\n"
     return compat.get_httpmessage(header_string)
+
+
+def _encode_header(text):
+    # http.client decodes header bytes as ISO-8859-1, so that is what the
+    # recorded strings are; encoding them the same way gives the client back
+    # the exact value it got from the server. A string that can't be encoded
+    # that way didn't come from http.client (e.g. a cassette recorded with
+    # another library or written by hand), so keep encoding it as UTF-8.
+    try:
+        return text.encode("iso-8859-1")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
 
 
 def serialize_headers(response):
@@ -110,27 +122,38 @@ class VCRHTTPResponse(HTTPResponse):
         # self.closed from the superclass
         return self._closed
 
-    def read(self, *args, decode_content=None, **kwargs):
-        data = self._content.read(*args, **kwargs)
+    def _release_if_consumed(self):
         if self._content.tell() == len(self.recorded_response["body"]["string"]):
             # urllib3 returns the connection to its pool once the body is read (#949).
             self.release_conn()
+
+    def read(self, *args, decode_content=None, **kwargs):
+        data = self._content.read(*args, **kwargs)
+        self._release_if_consumed()
         return data
 
     def read1(self, *args, **kwargs):
-        return self._content.read1(*args, **kwargs)
+        data = self._content.read1(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readall(self):
-        return self._content.readall()
+        return self.read()
 
     def readinto(self, *args, **kwargs):
-        return self._content.readinto(*args, **kwargs)
+        data = self._content.readinto(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readline(self, *args, **kwargs):
-        return self._content.readline(*args, **kwargs)
+        data = self._content.readline(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def readlines(self, *args, **kwargs):
-        return self._content.readlines(*args, **kwargs)
+        data = self._content.readlines(*args, **kwargs)
+        self._release_if_consumed()
+        return data
 
     def seekable(self):
         return self._content.seekable()
@@ -145,6 +168,11 @@ class VCRHTTPResponse(HTTPResponse):
         return self._content.seek(*args, **kwargs)
 
     def close(self):
+        # urllib3 returns the connection to its pool when the response is
+        # closed, even if the body was never read (#949). release_conn() is
+        # a no-op if the body was already fully read, so this is safe to
+        # call after read() too.
+        self.release_conn()
         self._closed = True
         return True
 
