@@ -451,6 +451,18 @@ def test_replace_body_parameters_json_recursive_with_bytes_content_type():
     assert json.loads(request.body)["params"]["token"] == "<TOKEN>"
 
 
+@pytest.mark.parametrize("body", [b"null", b"42", b"true", b'"token"', b'["token"]'])
+def test_non_object_json_has_no_top_level_keys(body):
+    request = Request(
+        "POST",
+        "https://example.invalid",
+        body,
+        {"Content-Type": "application/json; charset=utf-8"},
+    )
+    replace_body_parameters(request, [("token", None)])
+    assert request.body == body
+
+
 def test_replace_body_parameters_json_with_charset():
     # A plain JSON Content-Type carries a charset parameter, and comparing the
     # raw header value against "application/json" skipped filtering for it

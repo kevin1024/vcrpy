@@ -323,6 +323,8 @@ def replace_body_parameters(request, replacements, recursive=False):
         request.body = new_body
     elif _media_type(request) == "application/json":
         json_data = json.loads(request.body)
+        if not isinstance(json_data, dict):
+            return request
         for k, rv in replacements.items():
             if k in json_data:
                 ov = json_data.pop(k)
