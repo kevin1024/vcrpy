@@ -4,6 +4,7 @@ import functools
 import http.client as httplib
 import inspect
 import os
+from dataclasses import dataclass
 from typing import ClassVar
 from unittest import mock
 
@@ -1016,6 +1017,69 @@ def test_after_load_hook_change_is_not_another_cassettes_interaction(tmpdir):
 
     with Cassette.use(path=path) as cassette:
         assert [request.path for request in cassette.requests] == ["/new", "/y"]
+
+
+def test_before_record_request_change_is_not_another_cassettes_interaction(tmpdir):
+    # before_record_request runs on loaded requests too (in append) and may
+    # change them in place. The merge compares against the request as stored, so
+    # the changed one replaces it instead of the stored one being kept as if
+    # another cassette had written it (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    with Cassette.use(path=path) as cassette:
+        cassette.append(Request("GET", "http://example.com/?k=MARKER", "", {}), "one")
+
+    def scrub(request):
+        request.uri = request.uri.replace("MARKER", "X")
+        return request
+
+    with Cassette.use(path=path, record_mode="new_episodes", before_record_request=scrub) as cassette:
+        cassette.append(Request("GET", "http://example.com/y", "", {}), "two")
+
+    assert "MARKER" not in tmpdir.join("shared_cassette.yml").read()
+
+
+@dataclass
+class _UnhashableSameURI:
+    """A custom matcher that compares URIs, unhashable like most dataclasses."""
+
+    __name__ = "same_uri"
+
+    def __call__(self, request1, request2):
+        return request1.uri == request2.uri
+
+
+def test_unhashable_matcher_falls_back_to_pairwise_matching(tmpdir):
+    # Matchers are looked up in a table of keyed matchers; one that isn't
+    # hashable (a dataclass instance) must fall back to comparing requests,
+    # not raise TypeError (#1121).
+    matcher = _UnhashableSameURI()
+    path = str(tmpdir.join("shared_cassette.yml"))
+    first = Cassette.load(path=path, record_mode="new_episodes", match_on=[matcher])
+    first.append(Request("GET", "http://example.com/x", "", {}), "x")
+    first._save()
+
+    second = Cassette.load(path=path, record_mode="new_episodes", match_on=[matcher])
+    second.append(Request("GET", "http://example.com/y", "", {}), "y")
+    second._save()
+
+    saved = Cassette.load(path=path, match_on=[matcher])
+    assert saved.responses == ["x", "y"]
+    assert saved.play_response(Request("GET", "http://example.com/y", "", {})) == "y"
+
+
+def test_saving_twice_with_a_matcher_that_never_matches_does_not_duplicate(tmpdir):
+    # A save must recognize the entries it wrote itself even when the matcher
+    # matches nothing, or saving twice keeps a second copy (#1121).
+    def never(request1, request2):
+        return False
+
+    path = str(tmpdir.join("shared_cassette.yml"))
+    cassette = Cassette.load(path=path, record_mode="new_episodes", match_on=[never])
+    cassette.append(Request("GET", "http://example.com/x", "", {}), "one")
+    cassette._save()
+    cassette._save(force=True)
+
+    assert len(Cassette.load(path=path)) == 1
 
 
 def test_dropping_an_interaction_twice_keeps_another_cassettes_response(tmpdir):

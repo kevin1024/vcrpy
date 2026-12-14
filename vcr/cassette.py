@@ -60,6 +60,20 @@ def _requests_match_stored(request, stored_request, match_on):
         return request.method == stored_request.method and request.uri == stored_request.uri
 
 
+def _stored_request_identity(request):
+    """The request as a cassette stores it, independent of the matchers.
+
+    Used to recognize an entry this cassette loaded or wrote when the matchers
+    aren't enough: a matcher may be registered that never matches, and a file
+    entry we wrote ourselves must still be recognized as ours.
+    """
+    body = request.body_bytes
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    headers = tuple(sorted((name.lower(), value) for name, value in request.headers.items()))
+    return request.method, request.uri, body, headers
+
+
 class CassetteContextDecorator:
     """Context manager/decorator that handles installing the cassette and
     removing cassettes.
@@ -250,10 +264,11 @@ class Cassette:
         # restores them before the user's load hooks, so those see real values.
         self._before_save_interaction = _hooks(before_save_interaction)
         after_load_hooks = _hooks(after_load_interaction)
-        # A user hook may change a loaded request in place, so the stored copy the
-        # merge compares against has to be made first. filter_sensitive_data's own
-        # hook returns new objects, so it needs no copy.
-        self._copy_loaded_requests = bool(after_load_hooks)
+        # A user hook may change a loaded request in place, and
+        # before_record_request runs on loaded requests too (in append), so the
+        # stored copy the merge compares against has to be made first.
+        # filter_sensitive_data's own hook returns new objects, so it needs none.
+        self._copy_loaded_requests = bool(after_load_hooks) or before_record_request is not None
         self._after_load_interaction = after_load_hooks
         if filter_sensitive_data:
             hide, restore = sensitive_data_hooks(filter_sensitive_data)
@@ -550,8 +565,15 @@ class Cassette:
         """Drop one known request matching request, and say whether one was found.
 
         One for one, so a repeated request another cassette wrote is not matched
-        against the same known request twice.
+        against the same known request twice. A request that is stored exactly as
+        a known one comes first: the matchers may be registered functions that
+        match nothing at all.
         """
+        identity = _stored_request_identity(request)
+        for index, known in enumerate(known_requests):
+            if _stored_request_identity(known) == identity:
+                del known_requests[index]
+                return True
         for index, known in enumerate(known_requests):
             if _requests_match_stored(request, known, self._match_on):
                 del known_requests[index]
@@ -588,19 +610,31 @@ class Cassette:
         known = [request for request, _ in interactions]
         unmatched = list(known)
         for request, _ in self._known_file_interactions:
+            identity = _stored_request_identity(request)
             for index, other in enumerate(unmatched):
-                if _requests_match_stored(request, other, self._match_on):
+                if _stored_request_identity(other) == identity:
                     del unmatched[index]
                     break
             else:
-                known.append(request)
+                for index, other in enumerate(unmatched):
+                    if _requests_match_stored(request, other, self._match_on):
+                        del unmatched[index]
+                        break
+                else:
+                    known.append(request)
         return known
 
     def _interaction_key(self, request):
         """A hashable key for the requests this cassette considers equal, or None."""
         parts = []
         for matcher in self._match_on:
-            key_part = _MATCHER_KEYS.get(matcher)
+            try:
+                key_part = _MATCHER_KEYS.get(matcher)
+            except TypeError:
+                # A matcher can be a callable that isn't hashable, e.g. a dataclass
+                # instance; then there is no key to look up and requests are
+                # compared one by one instead.
+                return None
             if key_part is None:
                 return None
             try:
