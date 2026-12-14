@@ -10,9 +10,10 @@ from vcr.errors import CannotOverwriteExistingCassetteException
 from vcr.request import Request
 
 
-def vcr_fetch_impl(cassette, real_fetch_impl):
+def vcr_fetch_impl(get_cassette, real_fetch_impl):
     @functools.wraps(real_fetch_impl)
     def new_fetch_impl(self, request, callback):
+        cassette = get_cassette()
         headers = request.headers.copy()
         if request.user_agent:
             headers.setdefault("User-Agent", request.user_agent)
@@ -40,8 +41,8 @@ def vcr_fetch_impl(cassette, real_fetch_impl):
 
         vcr_request = Request(request.method, request.url, request.body, headers)
 
-        if cassette.can_play_response_for(vcr_request):
-            vcr_response = cassette.play_response(vcr_request)
+        vcr_response = cassette._try_play_response(vcr_request)
+        if vcr_response is not None:
             headers = httputil.HTTPHeaders()
 
             recorded_headers = vcr_response["headers"]

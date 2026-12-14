@@ -220,6 +220,31 @@ def _replace_nested_parameters(data, replacements, request):
     return data
 
 
+def _content_type(request) -> str | None:
+    """The request's Content-Type as str, or None.
+
+    The header can be bytes instead of str: boto3 sends it that way and a
+    cassette that stores it as ``!!binary`` replays it that way. HTTP header
+    values are byte strings, so latin-1 round-trips every value without
+    raising, and the ASCII type/boundary tokens stay intact (#1100).
+    """
+    value = request.headers.get("Content-Type")
+    if isinstance(value, bytes):
+        return value.decode("latin-1")
+    return value
+
+
+def _media_type(request) -> str | None:
+    """The bare ``type/subtype`` of the request's Content-Type, or None.
+
+    The header carries parameters such as ``charset=utf-8`` for ordinary
+    JSON payloads, so comparing the raw value against ``application/json``
+    silently skipped body filtering for them (#1100).
+    """
+    value = _content_type(request)
+    return value.split(";")[0].strip().lower() if value else None
+
+
 def _multipart_boundary(content_type):
     """The boundary of a multipart/form-data Content-Type, or None."""
     if not content_type or not content_type.lower().startswith("multipart/form-data"):
@@ -283,7 +308,7 @@ def replace_body_parameters(request, replacements, recursive=False):
     replacements = dict(replacements)
     if recursive and isinstance(request.body, dict):
         request.body = _replace_nested_parameters(request.body, replacements, request)
-    elif recursive and request.headers.get("Content-Type") == "application/json":
+    elif recursive and _media_type(request) == "application/json":
         json_data = _replace_nested_parameters(json.loads(request.body), replacements, request)
         request.body = json.dumps(json_data).encode("utf-8")
     elif isinstance(request.body, dict):
@@ -296,8 +321,10 @@ def replace_body_parameters(request, replacements, recursive=False):
                 if rv is not None:
                     new_body[k] = rv
         request.body = new_body
-    elif request.headers.get("Content-Type") == "application/json":
+    elif _media_type(request) == "application/json":
         json_data = json.loads(request.body)
+        if not isinstance(json_data, dict):
+            return request
         for k, rv in replacements.items():
             if k in json_data:
                 ov = json_data.pop(k)
@@ -306,7 +333,7 @@ def replace_body_parameters(request, replacements, recursive=False):
                 if rv is not None:
                     json_data[k] = rv
         request.body = json.dumps(json_data).encode("utf-8")
-    elif boundary := _multipart_boundary(request.headers.get("Content-Type")):
+    elif boundary := _multipart_boundary(_content_type(request)):
         body = request.body.encode("utf-8") if isinstance(request.body, str) else bytes(request.body)
         request.body = _replace_multipart_parameters(body, boundary, replacements, request)
     else:
@@ -340,10 +367,27 @@ def remove_post_data_parameters(request, post_data_parameters_to_remove):
     return replace_post_data_parameters(request, replacements)
 
 
+def _decoded_by_client(body, headers):
+    """Whether the body's length differs from the Content-Length it was sent with.
+
+    aiohttp and urllib3 2 decode bodies before VCR.py records them, and keep
+    the Content-Encoding and Content-Length headers they were sent with.
+    Without a Content-Length, e.g. in a chunked response, there's no telling.
+    """
+    content_length = headers.get("content-length")
+    if not content_length:
+        return False
+    try:
+        return int(content_length[0]) != len(body)
+    except ValueError:
+        return False
+
+
 def decode_response(response):
     """
     If the response is compressed with any supported compression (gzip,
     deflate, br if available):
+
       1. decompress the response body
       2. delete the content-encoding header
       3. update content-length header to decompressed length
@@ -356,15 +400,21 @@ def decode_response(response):
     content_encoding = headers.get("content-encoding")
     if not content_encoding:
         return response
-    decompressor = AVAILABLE_DECOMPRESSORS.get(content_encoding[0])
+    encoding = content_encoding[0]
+    decompressor = AVAILABLE_DECOMPRESSORS.get(encoding)
     if not decompressor:
         return response
 
-    headers["content-encoding"].remove(content_encoding[0])
+    headers["content-encoding"].remove(encoding)
     if not headers["content-encoding"]:
         del headers["content-encoding"]
 
-    new_body = decompressor(response["body"]["string"])
+    body = response["body"]["string"]
+    # A body that the client already decoded fails to decompress as gzip or
+    # deflate data, which have a header and a checksum. Brotli data has
+    # neither, so some decoded bodies are also brotli data: b"3" decodes to b"".
+    already_decoded = encoding == "br" and _decoded_by_client(body, headers)
+    new_body = body if already_decoded else decompressor(body)
     response["body"]["string"] = new_body
     headers["content-length"] = [str(len(new_body))]
     response["headers"] = dict(headers)

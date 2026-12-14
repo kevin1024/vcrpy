@@ -63,6 +63,23 @@ def test_uri(method, uri):
     assert Request(method, uri, "", {}).uri == uri
 
 
+def test_uri_with_a_placeholder_port():
+    # e.g. "<PORT>" from filter_sensitive_data, which urlparse() rejects from Python 3.16
+    req = Request("GET", "http://go.com:<PORT>/", "", {})
+    assert req.uri == "http://go.com:<PORT>/"
+
+    req.uri = "https://go.com:3000/path"
+    assert (req.scheme, req.host, req.port, req.path) == ("https", "go.com", 3000, "/path")
+
+
+def test_parsed_uri_follows_uri_changes():
+    req = Request("GET", "http://go.com/?a=1", "", {})
+    assert (req.host, req.port, req.query) == ("go.com", 80, [("a", "1")])
+
+    req.uri = "http://example.com:3000/?b=2"
+    assert (req.host, req.port, req.query) == ("example.com", 3000, [("b", "2")])
+
+
 def _sync_body_generator():
     yield b"hello "
     yield b"world"

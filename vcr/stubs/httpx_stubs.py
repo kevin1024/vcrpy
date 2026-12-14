@@ -35,22 +35,39 @@ def _serialize_headers(real_response):
 
 
 def _serialize_response(real_response, real_response_content):
-    return {
+    response = {
         "status": {"code": real_response.status_code, "message": real_response.reason_phrase},
         "headers": _serialize_headers(real_response),
         "body": {"string": real_response_content},
     }
+    if "http_version" in real_response.extensions:
+        response["http_version"] = real_response.http_version
+    return response
 
 
 def _deserialize_headers(headers):
     """
     httpx accepts headers as list of tuples of header key and value.
+
+    The values are recorded as the strings httpx decoded them to, which aren't
+    always ASCII. httpx encodes ``str`` values as ASCII, so pass them as UTF-8
+    bytes instead: httpx decodes those as UTF-8, giving back the same strings.
     """
 
-    return [(name, value) for name, values in headers.items() for value in values]
+    return [(name, _encode_header_value(value)) for name, values in headers.items() for value in values]
+
+
+def _encode_header_value(value):
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogateescape")
+    return value
 
 
 def _deserialize_response(vcr_response, httpx):
+    extensions = {}
+    if http_version := vcr_response.get("http_version"):
+        extensions["http_version"] = http_version.encode("ascii")
+
     # Cassette format generated for HTTPX requests by older versions of
     # vcrpy. We restructure the content to resemble what a regular
     # cassette looks like.
@@ -64,13 +81,13 @@ def _deserialize_response(vcr_response, httpx):
                 },
             ),
         )
-        extensions = None
     else:
         # Cassettes recorded before 8.2.0 have no reason phrase. Leave
-        # extensions unset for those, as the httpcore stub that recorded them
+        # the phrase unset for those, as the httpcore stub that recorded them
         # did, so httpx derives the phrase from the status code.
         message = vcr_response["status"]["message"]
-        extensions = {"reason_phrase": message.encode("ascii")} if message else None
+        if message:
+            extensions["reason_phrase"] = message.encode("ascii")
 
     return httpx.Response(
         vcr_response["status"]["code"],
@@ -89,8 +106,9 @@ def _make_vcr_request(real_request, real_request_body):
 def _vcr_request(cassette, real_request, real_request_body, httpx):
     vcr_request = _make_vcr_request(real_request, real_request_body)
 
-    if cassette.can_play_response_for(vcr_request):
-        return vcr_request, _play_responses(cassette, vcr_request, httpx)
+    response = cassette._try_play_response(vcr_request)
+    if response is not None:
+        return vcr_request, _deserialize_response(response, httpx)
 
     if cassette.write_protected and cassette.filter_request(vcr_request):
         raise CannotOverwriteExistingCassetteException(cassette=cassette, failed_request=vcr_request)
@@ -102,13 +120,6 @@ def _vcr_request(cassette, real_request, real_request_body, httpx):
 
 def _record_responses(cassette, vcr_request, real_response, real_response_content):
     cassette.append(vcr_request, _serialize_response(real_response, real_response_content))
-
-
-def _play_responses(cassette, vcr_request, httpx):
-    vcr_response = cassette.play_response(vcr_request)
-    real_response = _deserialize_response(vcr_response, httpx)
-
-    return real_response
 
 
 async def _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx):
@@ -142,10 +153,10 @@ async def _vcr_handle_async_request(cassette, real_handle_async_request, self, r
     return real_response
 
 
-def vcr_handle_async_request(cassette, real_handle_async_request, httpx):
+def vcr_handle_async_request(get_cassette, real_handle_async_request, httpx):
     @functools.wraps(real_handle_async_request)
     def _inner_handle_async_request(self, real_request):
-        return _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx)
+        return _vcr_handle_async_request(get_cassette(), real_handle_async_request, self, real_request, httpx)
 
     return _inner_handle_async_request
 
@@ -181,9 +192,9 @@ def _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx
     return real_response
 
 
-def vcr_handle_request(cassette, real_handle_request, httpx):
+def vcr_handle_request(get_cassette, real_handle_request, httpx):
     @functools.wraps(real_handle_request)
     def _inner_handle_request(self, real_request):
-        return _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx)
+        return _vcr_handle_request(get_cassette(), real_handle_request, self, real_request, httpx)
 
     return _inner_handle_request

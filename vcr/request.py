@@ -1,6 +1,7 @@
 import logging
 import warnings
 from contextlib import suppress
+from functools import cached_property
 from io import BytesIO
 from urllib.parse import parse_qsl, urlparse
 
@@ -40,7 +41,15 @@ class Request:
     @uri.setter
     def uri(self, uri):
         self._uri = uri
-        self.parsed_uri = urlparse(uri)
+        self.__dict__.pop("parsed_uri", None)
+
+    @cached_property
+    def parsed_uri(self):
+        # Parsed on first use rather than when the URI is set: from Python 3.16,
+        # urlparse() raises for a port that isn't a number, so a request whose
+        # URI holds a filter_sensitive_data placeholder such as "<PORT>" could
+        # not be created to save or load a cassette.
+        return urlparse(self._uri)
 
     @property
     def headers(self):
@@ -110,7 +119,7 @@ class Request:
     @property
     def query(self):
         q = self.parsed_uri.query
-        return sorted(parse_qsl(q))
+        return sorted(parse_qsl(q, keep_blank_values=True))
 
     # alias for backwards compatibility
     @property
