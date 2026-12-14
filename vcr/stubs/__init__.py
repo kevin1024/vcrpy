@@ -285,6 +285,7 @@ class VCRConnection:
     def request(self, method, url, body=None, headers=None, *args, **kwargs):
         """Persist the request metadata in self._vcr_request"""
         self._request_cassette = self.cassette
+        self._vcr_native_response = False
         self._vcr_request = Request(method=method, uri=self._uri(url), body=body, headers=headers or {})
         self._vcr_request_args = args
         self._vcr_request_kwargs = kwargs
@@ -304,6 +305,7 @@ class VCRConnection:
         of putheader() calls.
         """
         self._request_cassette = self.cassette
+        self._vcr_native_response = False
         self._vcr_request = Request(method=method, uri=self._uri(url), body="", headers={})
         self._vcr_request_args = ()
         self._vcr_request_kwargs = {}
@@ -358,9 +360,9 @@ class VCRConnection:
 
             with reset_connections():
                 if self.__dict__.get("_deferred_connect"):
-                    args, kwargs = self._deferred_connect
+                    connect_args, connect_kwargs = self._deferred_connect
                     self._deferred_connect = None
-                    self.real_connection.connect(*args, **kwargs)
+                    self.real_connection.connect(*connect_args, **connect_kwargs)
                 self.real_connection.request(
                     self._vcr_request.method,
                     self._url(self._vcr_request.uri),
@@ -373,6 +375,25 @@ class VCRConnection:
             # get the response
             response = self.real_connection.getresponse()
             if not filtered_request:
+                self._vcr_native_response = True
+                police = kwargs.get("police_officer")
+                if police is not None:
+                    # urllib3-future owns leased connections through TrafficPolice,
+                    # rather than returning them to the pool via _put_conn().
+                    response._connection = self
+                    response._police_officer = police
+                    police.memorize(response, self)
+                    release_conn = response.release_conn
+
+                    def release_native_connection():
+                        connection = response._connection
+                        release_conn()
+                        if getattr(connection, "_vcr_cassette_exited", False):
+                            police.kill(connection)
+
+                    response.release_conn = release_native_connection
+                    if response._original_response.isclosed():
+                        response.release_conn()
                 return response
             response_data = response.data if hasattr(response, "data") else response.read()
 

@@ -2,6 +2,8 @@ import queue
 import re
 import socket
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from urllib.request import urlopen
 
 import pytest
@@ -193,3 +195,87 @@ def test_ignored_streams_across_nested_and_repeated_cassettes(tmpdir, httpbin):
             ).status
             == 200
         )
+
+
+@pytest.mark.parametrize("ignore", ["localhost", "hosts", "callback"])
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("finish", ["read", "stream"])
+def test_ignored_stream_receives_bytes_after_cassette_exit(tmp_path, ignore, read_first, finish):
+    urllib3 = pytest.importorskip("urllib3")
+    release = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            if self.path == "/ready":
+                self.wfile.write(b"abcdef")
+                return
+            self.wfile.write(b"abc")
+            release.wait(5)
+            self.wfile.write(b"def")
+
+    options = {
+        "localhost": {"ignore_localhost": True},
+        "hosts": {"ignore_hosts": ["127.0.0.1"]},
+        "callback": {"before_record_request": lambda request: None},
+    }[ignore]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with urllib3.HTTPConnectionPool(
+                "127.0.0.1",
+                server.server_port,
+                timeout=2,
+                maxsize=1,
+                block=True,
+            ) as pool:
+                with vcr.use_cassette(str(tmp_path / "ignored.yaml"), **options) as cassette:
+                    previous = pool.request("GET", "/ready", preload_content=False, retries=False)
+                    assert previous.read() == b"abcdef"
+                    response = pool.request("GET", "/", preload_content=False, retries=False)
+                    assert not isinstance(response, VCRHTTPResponse)
+                    if read_first:
+                        assert response.read(3) == b"abc"
+                    assert len(cassette) == 0
+                # No bytes from the second write can be buffered before the cassette exits.
+                release.set()
+                previous.release_conn()  # must not close the connection now owned by response
+                try:
+                    remaining = response.read() if finish == "read" else b"".join(response.stream(2))
+                    assert remaining == (b"def" if read_first else b"abcdef")
+                finally:
+                    response.close()
+                    response.release_conn()
+                # Its slot is reusable, but the exited cassette connection is not.
+                assert pool.request("GET", "/", pool_timeout=0.1, retries=False).data == b"abcdef"
+        finally:
+            release.set()
+            server.shutdown()
+            worker.join(5)
+
+
+@pytest.mark.parametrize("preload_content", [False, True])
+@pytest.mark.parametrize("size", [0, 4])
+def test_ignored_responses_return_connections_before_exit(tmp_path, httpbin, preload_content, size):
+    urllib3 = pytest.importorskip("urllib3")
+    with urllib3.PoolManager(maxsize=1, block=True) as pool:
+        with vcr.use_cassette(str(tmp_path / "ignored.yaml"), ignore_localhost=True) as cassette:
+            for _ in range(2):
+                response = pool.request(
+                    "GET",
+                    f"{httpbin.url}/bytes/{size}",
+                    preload_content=preload_content,
+                    timeout=2,
+                    pool_timeout=0.1,
+                    retries=False,
+                )
+                assert not isinstance(response, VCRHTTPResponse)
+                assert len(response.data) == size
+                response.release_conn()
+            assert len(cassette) == 0
+        assert pool.request("GET", httpbin.url + "/bytes/4", pool_timeout=0.1, retries=False).status == 200
