@@ -1,8 +1,10 @@
 import gzip
 import json
+import re
 import zlib
 from io import BytesIO
 from unittest import mock
+from urllib.parse import urlencode
 
 import pytest
 from urllib3 import encode_multipart_formdata
@@ -71,6 +73,13 @@ def test_remove_headers():
     assert request.headers == {"hello": "goodbye"}
 
 
+def test_replace_headers_with_pattern():
+    headers = {"X-Api-Token": "a", "X-Auth-Token": "b", "X-Token-Count": "2"}
+    request = Request("GET", "http://google.com", "", headers)
+    replace_headers(request, [(re.compile(r"x-.*-token", re.IGNORECASE), "<TOKEN>")])
+    assert request.headers == {"X-Api-Token": "<TOKEN>", "X-Auth-Token": "<TOKEN>", "X-Token-Count": "2"}
+
+
 def test_replace_query_parameters():
     # This tests all of:
     #   1. keeping a parameter
@@ -118,6 +127,16 @@ def test_remove_query_parameters():
     request = Request("GET", uri, "", {})
     remove_query_parameters(request, ["w"])
     assert request.uri == "http://g.com/?q=cowboys"
+
+
+def test_replace_query_parameters_with_pattern():
+    uri = "http://g.com/?api_key=1&key=2&secret=3&secretive=4&q=cowboys"
+    request = Request("GET", uri, "", {})
+    replace_query_parameters(
+        request,
+        [(re.compile(r".*key"), None), (re.compile(r"secret"), lambda key, value, request: key.upper())],
+    )
+    assert request.query == [("q", "cowboys"), ("secret", "SECRET"), ("secretive", "4")]
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
@@ -569,6 +588,102 @@ def test_remove_post_data_parameters():
     request = Request("POST", "http://google.com", body, {})
     remove_post_data_parameters(request, ["id"])
     assert request.body == b"foo=bar"
+
+
+def _form_request(fields):
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    return Request("POST", "http://google.com", urlencode(fields), headers)
+
+
+def _json_request(fields):
+    headers = {"Content-Type": "application/json"}
+    return Request("POST", "http://google.com", json.dumps(fields).encode(), headers)
+
+
+def _dict_request(fields):
+    request = Request("POST", "http://google.com", "", {})
+    request.body = fields
+    return request
+
+
+@pytest.mark.parametrize("make_request", [_form_request, _json_request, _dict_request, _multipart_request])
+def test_replace_body_parameters_with_pattern(make_request):
+    request = make_request({"api_key": "secret", "key_id": "kept", "password": "secret"})
+    replace_body_parameters(request, [(re.compile(r".*_key|pass.*"), "FILTERED")])
+    expected = make_request({"api_key": "FILTERED", "key_id": "kept", "password": "FILTERED"})
+    if make_request is _json_request:
+        assert json.loads(request.body) == json.loads(expected.body)
+    else:
+        assert request.body == expected.body
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize("make_request", [_form_request, _json_request, _dict_request, _multipart_request])
+def test_replace_body_parameters_name_before_pattern(make_request, recursive):
+    request = make_request({"api_key": "secret", "key_id": "kept"})
+    replacements = [("api_key", "FILTERED"), (re.compile(r".*_key"), None)]
+    replace_body_parameters(request, replacements, recursive=recursive)
+    expected = make_request({"api_key": "FILTERED", "key_id": "kept"})
+    if make_request is _json_request:
+        assert json.loads(request.body) == json.loads(expected.body)
+    else:
+        assert request.body == expected.body
+
+
+def test_replace_body_parameters_encoded_name_before_pattern():
+    request = _form_request({"a:b": "secret", "c": "secret"})
+    replace_body_parameters(request, [("a:b", "FILTERED"), (re.compile(r".*"), None)])
+    assert request.body == b"a%3Ab=FILTERED"
+
+
+def test_replace_headers_name_before_pattern():
+    request = Request("GET", "http://google.com", "", {"X-Api-Token": "a", "X-Auth-Token": "b"})
+    replace_headers(request, [(re.compile(r"x-.*-token", re.IGNORECASE), None), ("x-api-token", "<TOKEN>")])
+    assert request.headers == {"X-Api-Token": "<TOKEN>"}
+
+
+def test_replace_headers_with_iterator():
+    request = Request("GET", "http://google.com", "", {"Authorization": "secret", "Accept": "*/*"})
+    replace_headers(request, iter([("Authorization", None)]))
+    assert request.headers == {"Accept": "*/*"}
+
+
+def test_replace_headers_first_pattern_wins():
+    request = Request("GET", "http://google.com", "", {"api_key": "secret"})
+    replace_headers(request, [(re.compile(r"api_.*"), "first"), (re.compile(r".*_key"), "second")])
+    assert request.headers == {"api_key": "first"}
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize("make_request", [_form_request, _json_request, _dict_request, _multipart_request])
+def test_replace_body_parameters_first_pattern_wins(make_request, recursive):
+    request = make_request({"api_key": "secret"})
+    replacements = [(re.compile(r"api_.*"), "first"), (re.compile(r".*_key"), "second")]
+    replace_body_parameters(request, replacements, recursive=recursive)
+    expected = make_request({"api_key": "first"})
+    if make_request is _json_request:
+        assert json.loads(request.body) == json.loads(expected.body)
+    else:
+        assert request.body == expected.body
+
+
+def test_replace_query_parameters_first_pattern_wins():
+    request = Request("GET", "http://g.com/?api_key=secret", "", {})
+    replace_query_parameters(request, [(re.compile(r"api_.*"), "first"), (re.compile(r".*_key"), "second")])
+    assert request.query == [("api_key", "first")]
+
+
+def test_replace_body_parameters_json_recursive_with_pattern():
+    request = Request("POST", "http://google.com", json.dumps(NESTED_BODY).encode(), {})
+    request.headers["Content-Type"] = "application/json"
+    replace_body_parameters(request, [(re.compile(r"pass.*|tok.*"), None)], recursive=True)
+    assert json.loads(request.body) == {
+        "params": {
+            "credentials": {"login": "name"},
+            "users": [{"name": "a"}, {"name": "b"}, "password"],
+            "empty": {},
+        },
+    }
 
 
 def test_decode_response_uncompressed():

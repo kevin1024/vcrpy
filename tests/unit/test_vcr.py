@@ -92,6 +92,21 @@ def test_ignore_hosts_with_patterns():
         assert not ignored("http://actions.example.com/")
 
 
+def test_filters_with_patterns():
+    vcr = VCR(
+        filter_headers=[re.compile(r"x-.*-token", re.IGNORECASE)],
+        filter_query_parameters=[re.compile(r".*_key")],
+        filter_post_data_parameters=[(re.compile(r"pass.*"), "<PASSWORD>")],
+    )
+    headers = {"X-Api-Token": "secret", "Accept": "*/*"}
+    request = Request("POST", "http://example.com/?api_key=secret&q=1", "password=secret", headers)
+    with vcr.use_cassette("test") as cassette:
+        filtered = cassette.filter_request(request)
+    assert filtered.headers == {"Accept": "*/*"}
+    assert filtered.query == [("q", "1")]
+    assert filtered.body == b"password=<PASSWORD>"
+
+
 def test_use_cassette_persister_option():
     class CustomPersister:
         @staticmethod

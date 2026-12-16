@@ -111,6 +111,22 @@ def sensitive_data_hooks(sensitive_data):
     return hide, restore
 
 
+def _matching_keys(key, data):
+    """The keys of data that key, a name or a compiled pattern, applies to."""
+    if isinstance(key, re.Pattern):
+        return [k for k in data if isinstance(k, str) and key.fullmatch(k)]
+    return [key] if key in data else []
+
+
+def _replacement_key(key, replacements):
+    """The key in replacements that applies to key: key itself, else the first matching pattern."""
+    if key in replacements:
+        return key
+    if not isinstance(key, str):
+        return None
+    return next((k for k in replacements if isinstance(k, re.Pattern) and k.fullmatch(key)), None)
+
+
 def replace_headers(request, replacements):
     """Replace headers in request according to replacements.
     The replacements should be a list of (key, value) pairs where the value can be any of:
@@ -118,12 +134,17 @@ def replace_headers(request, replacements):
     2. None to remove the given header.
     3. A callable which accepts (key, value, request) and returns a string value or None.
     """
+    replacements = list(replacements)
     new_headers = request.headers.copy()
-    for k, rv in replacements:
-        if k in new_headers:
+    names = {key.lower() for key, _ in replacements if isinstance(key, str)}
+    for key, replacement in replacements:
+        for k in _matching_keys(key, new_headers):
+            if isinstance(key, re.Pattern):
+                if k.lower() in names:
+                    continue
+                names.add(k.lower())
             ov = new_headers.pop(k)
-            if callable(rv):
-                rv = rv(key=k, value=ov, request=request)
+            rv = replacement(key=k, value=ov, request=request) if callable(replacement) else replacement
             if rv is not None:
                 new_headers[k] = rv
     request.headers = new_headers
@@ -151,10 +172,11 @@ def replace_query_parameters(request, replacements):
     new_query = []
     replacements = dict(replacements)
     for k, ov in query:
-        if k not in replacements:
+        rk = _replacement_key(k, replacements)
+        if rk is None:
             new_query.append((k, ov))
         else:
-            rv = replacements[k]
+            rv = replacements[rk]
             if callable(rv):
                 rv = rv(key=k, value=ov, request=request)
             if rv is not None:
@@ -190,10 +212,11 @@ def _replace_urlencoded_parameters(body, replacements, request):
             if rk not in replacements:
                 # Parameter names are urlencoded too, e.g. "api:key" is sent as "api%3Akey"
                 rk = unquote_plus(rk)
-            if rk not in replacements:
+            key = _replacement_key(rk, replacements)
+            if key is None:
                 new_splits.append((k, sep, ov))
             else:
-                rv = replacements[rk]
+                rv = replacements[key]
                 if callable(rv):
                     rv = rv(key=rk, value=ov.decode("utf-8"), request=request)
                 if rv is not None:
@@ -201,15 +224,32 @@ def _replace_urlencoded_parameters(body, replacements, request):
     return b"&".join(k if not sep else b"".join([k, sep, v]) for k, sep, v in new_splits)
 
 
+def _replace_top_level_parameters(data, replacements, request):
+    """Return a copy of data with replacements applied to its own keys."""
+    new_data = dict(data)
+    for k in data:
+        rk = _replacement_key(k, replacements)
+        if rk is None:
+            continue
+        ov = new_data.pop(k)
+        rv = replacements[rk]
+        if callable(rv):
+            rv = rv(key=k, value=ov, request=request)
+        if rv is not None:
+            new_data[k] = rv
+    return new_data
+
+
 def _replace_nested_parameters(data, replacements, request):
     """Return a copy of data with replacements applied to the keys of dicts at any depth, in lists too."""
     if isinstance(data, dict):
         new_data = {}
         for k, ov in data.items():
-            if k not in replacements:
+            rk = _replacement_key(k, replacements)
+            if rk is None:
                 new_data[k] = _replace_nested_parameters(ov, replacements, request)
                 continue
-            rv = replacements[k]
+            rv = replacements[rk]
             if callable(rv):
                 rv = rv(key=k, value=ov, request=request)
             if rv is not None:
@@ -265,12 +305,13 @@ def _replace_multipart_parameters(body, boundary, replacements, request):
         headers, separator, content = part.partition(b"\r\n\r\n")
         name = re.search(rb';\s*name="([^"]*)"', headers)
         key = name and name.group(1).decode("utf-8", "replace")
-        if not separator or key not in replacements:
+        rk = _replacement_key(key, replacements)
+        if not separator or rk is None:
             new_parts.append(part)
             continue
         # The content ends before the CRLF that precedes the next delimiter.
         value, ending = (content[:-2], content[-2:]) if content.endswith(b"\r\n") else (content, b"")
-        rv = replacements[key]
+        rv = replacements[rk]
         if callable(rv):
             try:
                 ov = value.decode("utf-8")
@@ -312,26 +353,12 @@ def replace_body_parameters(request, replacements, recursive=False):
         json_data = _replace_nested_parameters(json.loads(request.body), replacements, request)
         request.body = json.dumps(json_data).encode("utf-8")
     elif isinstance(request.body, dict):
-        new_body = request.body.copy()
-        for k, rv in replacements.items():
-            if k in new_body:
-                ov = new_body.pop(k)
-                if callable(rv):
-                    rv = rv(key=k, value=ov, request=request)
-                if rv is not None:
-                    new_body[k] = rv
-        request.body = new_body
+        request.body = _replace_top_level_parameters(request.body, replacements, request)
     elif _media_type(request) == "application/json":
         json_data = json.loads(request.body)
         if not isinstance(json_data, dict):
             return request
-        for k, rv in replacements.items():
-            if k in json_data:
-                ov = json_data.pop(k)
-                if callable(rv):
-                    rv = rv(key=k, value=ov, request=request)
-                if rv is not None:
-                    json_data[k] = rv
+        json_data = _replace_top_level_parameters(json_data, replacements, request)
         request.body = json.dumps(json_data).encode("utf-8")
     elif boundary := _multipart_boundary(_content_type(request)):
         body = request.body.encode("utf-8") if isinstance(request.body, str) else bytes(request.body)
