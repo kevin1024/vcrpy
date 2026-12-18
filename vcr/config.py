@@ -184,19 +184,28 @@ class VCR:
             "decode_compressed_response",
             self.decode_compressed_response,
         )
-        filter_functions = []
-        if decode_compressed_response:
-            filter_functions.append(filters.decode_response)
+        hooks = []
         if before_record_response:
             if not isinstance(before_record_response, collections_abc.Iterable):
                 before_record_response = (before_record_response,)
-            filter_functions.extend(before_record_response)
+            hooks.extend(before_record_response)
 
-        def before_record_response(response):
-            for function in filter_functions:
+        def run_hooks(response):
+            for function in hooks:
                 if response is None:
                     break
                 response = function(response)
+            return response
+
+        def before_record_response(response):
+            if response is None:
+                return None
+            if decode_compressed_response:
+                return run_hooks(filters.decode_response(response))
+            if hooks:
+                # Hooks see the decoded body, as they did when clients
+                # decoded it before recording (#1116).
+                return filters.with_decoded_body(response, run_hooks)
             return response
 
         return before_record_response

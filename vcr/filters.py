@@ -401,11 +401,13 @@ def decode_response(response):
     if not content_encoding:
         return response
     encoding = content_encoding[0]
+    if isinstance(encoding, str):
+        encoding = encoding.strip().lower()
     decompressor = AVAILABLE_DECOMPRESSORS.get(encoding)
     if not decompressor:
         return response
 
-    headers["content-encoding"].remove(encoding)
+    headers["content-encoding"].remove(content_encoding[0])
     if not headers["content-encoding"]:
         del headers["content-encoding"]
 
@@ -419,3 +421,58 @@ def decode_response(response):
     headers["content-length"] = [str(len(new_body))]
     response["headers"] = dict(headers)
     return response
+
+
+def with_decoded_body(response, function):
+    """Run ``function`` on a response whose compressed body is decoded.
+
+    Bodies are recorded as received (#1116), but hooks written before
+    that -- a ``before_record_response`` scrubbing a token out of the
+    body, ``filter_sensitive_data`` -- expect the decoded body, and
+    would silently stop finding the value in the compressed bytes.
+
+    If ``function`` leaves the body alone, the response keeps the bytes
+    as received, with their ``Content-Encoding``, so replaying it with
+    ``decode_content=False`` still gives the raw body; only the
+    function's other changes are kept. If it changes the body, the
+    changed, decoded body is what gets stored, without the
+    ``Content-Encoding`` header and with ``Content-Length`` updated:
+    re-compressing it would hide the change in opaque bytes again.
+    """
+    try:
+        headers, body = response["headers"], response["body"]["string"]
+    except (KeyError, TypeError):
+        return function(response)
+    if not isinstance(headers, dict) or not isinstance(body, (bytes, bytearray)):
+        return function(response)
+    decoded = decode_response(response)
+    if decoded == response:
+        return function(response)
+    # Snapshot before the function runs: it may mutate the decoded
+    # response in place, which would hide the change from the check below.
+    decoded_body = decoded["body"]["string"]
+    result = function(decoded)
+    if result is None:
+        return None
+    try:
+        body = result["body"]["string"]
+    except (KeyError, TypeError):
+        return result
+    if body == decoded_body:
+        result = copy.deepcopy(result)
+        result["body"]["string"] = response["body"]["string"]
+        headers = CaseInsensitiveDict(result.get("headers") or {})
+        raw_headers = CaseInsensitiveDict(response["headers"])
+        for name in ("content-encoding", "content-length"):
+            if name in raw_headers:
+                headers[name] = copy.deepcopy(raw_headers[name])
+            elif name in headers:
+                del headers[name]
+        result["headers"] = dict(headers)
+        return result
+    headers = CaseInsensitiveDict(result.get("headers") or {})
+    if "content-length" in headers:
+        headers["content-length"] = [str(len(body.encode("utf-8") if isinstance(body, str) else body))]
+        result = copy.deepcopy(result)
+        result["headers"] = dict(headers)
+    return result

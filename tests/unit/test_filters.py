@@ -18,6 +18,7 @@ from vcr.filters import (
     replace_post_data_parameters,
     replace_query_parameters,
     replace_text,
+    with_decoded_body,
 )
 from vcr.request import Request
 
@@ -726,3 +727,50 @@ def test_replace_text():
     # The original is left untouched.
     assert original["uri"] == "http://x/?key=SECRET"
     assert original["body"] == b"token=SECRET"
+
+
+def _gzip_response(body=b"hello secret world"):
+    compressed = gzip.compress(body)
+    return {
+        "status": {"code": 200, "message": "OK"},
+        "headers": {"Content-Encoding": ["gzip"], "Content-Length": [str(len(compressed))]},
+        "body": {"string": compressed},
+    }
+
+
+def test_with_decoded_body_unchanged_keeps_raw_bytes():
+    response = _gzip_response()
+    seen = []
+
+    def hook(decoded):
+        seen.append(decoded["body"]["string"])
+        decoded["headers"]["x-extra"] = ["1"]
+        return decoded
+
+    result = with_decoded_body(response, hook)
+    assert seen == [b"hello secret world"]
+    # The body is stored as received, with its encoding, so a raw read
+    # on replay still works; the hook's other changes are kept.
+    assert result["body"]["string"] == response["body"]["string"]
+    headers = {name.lower(): values for name, values in result["headers"].items()}
+    assert headers["content-encoding"] == ["gzip"]
+    assert headers["content-length"] == response["headers"]["Content-Length"]
+    assert headers["x-extra"] == ["1"]
+
+
+def test_with_decoded_body_changed_stores_decoded_body():
+    def scrub(decoded):
+        decoded["body"]["string"] = decoded["body"]["string"].replace(b"secret", b"hidden")
+        return decoded
+
+    result = with_decoded_body(_gzip_response(), scrub)
+    assert result["body"]["string"] == b"hello hidden world"
+    headers = {name.lower(): values for name, values in result["headers"].items()}
+    assert "content-encoding" not in headers
+    assert headers["content-length"] == [str(len(b"hello hidden world"))]
+
+
+def test_with_decoded_body_none_and_uncompressed():
+    assert with_decoded_body(_gzip_response(), lambda decoded: None) is None
+    plain = {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"plain"}}
+    assert with_decoded_body(plain, lambda response: response) == plain
