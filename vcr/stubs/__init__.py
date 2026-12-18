@@ -403,7 +403,7 @@ class VCRConnection:
                 "headers": serialize_headers(response),
                 "body": {"string": response_data},
             }
-            cassette.append(self._vcr_request, response)
+            cassette._append_filtered_request(filtered_request, response)
         return VCRHTTPResponse(response, self._vcr_request.uri)
 
     def set_debuglevel(self, *args, **kwargs):

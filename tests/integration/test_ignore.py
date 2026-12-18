@@ -1,3 +1,4 @@
+import json
 import queue
 import re
 import socket
@@ -11,6 +12,63 @@ import pytest_httpbin
 
 import vcr
 from vcr.stubs import VCRHTTPResponse
+
+
+def test_recording_does_not_filter_request_again_when_appending(tmp_path, httpbin):
+    client = pytest.importorskip("urllib3")
+    calls = []
+
+    def count(request):
+        calls.append(request.uri)
+        return request
+
+    with (
+        client.PoolManager() as pool,
+        vcr.use_cassette(str(tmp_path / "filter_calls.yaml"), before_record_request=count) as cassette,
+    ):
+        assert pool.request("GET", httpbin.url + "/get", timeout=3).status == 200
+        assert len(cassette) == 1
+    assert len(calls) <= 3
+
+
+def test_recording_filters_cassette_without_changing_outbound_request(tmp_path, httpbin):
+    client = pytest.importorskip("urllib3")
+    response_calls = []
+
+    def filter_response(response):
+        response_calls.append(response)
+        response["headers"]["X-Cassette-Only"] = ["recorded"]
+        return response
+
+    with (
+        client.PoolManager() as pool,
+        vcr.use_cassette(
+            str(tmp_path / "filtered_recording.yaml"),
+            filter_query_parameters=["token"],
+            filter_headers=["X-Secret"],
+            filter_post_data_parameters=["token"],
+            before_record_response=filter_response,
+        ) as cassette,
+    ):
+        response = pool.request(
+            "POST",
+            httpbin.url + "/post?token=wire",
+            body="token=wire&keep=data",
+            headers={"Content-Type": "application/x-www-form-urlencoded", "X-Secret": "wire"},
+            timeout=3,
+        )
+        payload = json.loads(response.data)
+        assert payload["args"]["token"] == "wire"
+        assert payload["form"]["token"] == "wire"
+        assert payload["headers"]["X-Secret"] == "wire"
+        assert "X-Cassette-Only" not in response.headers
+        assert len(cassette) == 1
+        request = cassette.requests[0]
+        assert "token=" not in request.uri
+        assert "X-Secret" not in request.headers
+        assert request.body == b"keep=data"
+        assert cassette.responses[0]["headers"]["X-Cassette-Only"] == ["recorded"]
+    assert len(response_calls) == 1
 
 
 @contextmanager
