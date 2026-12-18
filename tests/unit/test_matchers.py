@@ -387,6 +387,18 @@ def test_path_matcher_treats_empty_and_root_as_equal():
     assert matchers.uri(r2, r1) is None
 
 
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("/items;version=1", "/items;version=2"), ("/items;", "/items")],
+)
+def test_path_matcher_distinguishes_final_segment_parameters(left, right):
+    r1 = request.Request("GET", "https://example.com" + left, "", {})
+    r2 = request.Request("GET", "https://example.com" + right, "", {})
+    assert r1.path == r2.path == "/items"
+    with pytest.raises(AssertionError, match=f"{left} != {right}"):
+        matchers.path(r1, r2)
+
+
 def test_path_matcher_still_distinguishes_non_root_trailing_slash():
     r1 = request.Request("GET", "https://example.com/foo", "", {})
     r2 = request.Request("GET", "https://example.com/foo/", "", {})
