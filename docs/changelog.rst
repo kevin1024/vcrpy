@@ -4,6 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - Preserve native, unread responses for ignored HTTP requests, including ``ignore_hosts``, ``ignore_localhost`` and ``before_record_request`` returning ``None``. This lets CacheControl wrap the original response and preserves streaming options; streams can finish after the cassette exits, then their leased connections close and restore only their pool slots. Reuse the filtered request when recording, without filtering it again or changing the request sent to the server (#1109) - thanks @mayankdhingra02
     - Keep semicolon parameters in the final path segment when matching on ``path``, so ``/items;version=1`` no longer matches ``/items;version=2`` - thanks @hemreduru
     - ``force_reset()`` now applies to the calling thread only. Requests made by workers inside a reset still use VCR. This also fixes httplib2 requests going out to the network during playback while another thread records a request.
     - Fix ``http.client`` bypassing the cassette while another thread makes a real request. Keep the same cassette from ``request()`` or ``putrequest()`` through ``getresponse()``, even if another cassette opens in between.

@@ -862,6 +862,8 @@ class ConnectionRemover:
                 # time. Remove the cassette's connections directly by identity.
                 for connection in connections:
                     connection._vcr_cassette_exited = True
+                    if getattr(connection, "_vcr_native_response", False) and not connection.is_idle:
+                        continue  # its native response still owns the connection
                     if not pool.pool.kill(connection):
                         connection.close()
                 continue
@@ -880,10 +882,32 @@ class ConnectionRemover:
                     readd_connections.append(connection)
             for connection in readd_connections:
                 pool._put_conn(connection)
+            if connections and isinstance(pool.pool, queue.Queue):
+                self._guard_pool_return(pool)
             for connection in connections:
-                # If a response still holds it, releasing it gives back only its slot.
+                # A leased native response may still be receiving bytes. Close its
+                # connection when it is returned, then give back only its pool slot.
                 connection._vcr_cassette_exited = True
-                connection.close()
+                if not getattr(connection, "_vcr_native_response", False):
+                    connection.close()
+
+    @staticmethod
+    def _guard_pool_return(pool):
+        # Real responses can outlive the cassette too. Keep this on the pool
+        # after its class patches are restored, but do not stack wrappers.
+        if getattr(pool._put_conn, "_vcr_guarded", False):
+            return
+        put_conn = pool._put_conn
+
+        @functools.wraps(put_conn)
+        def put_live_connection(conn):
+            if getattr(conn, "_vcr_cassette_exited", False):
+                conn.close()
+                conn = None
+            return put_conn(conn)
+
+        put_live_connection._vcr_guarded = True
+        pool._put_conn = put_live_connection
 
 
 def reset_patchers():
