@@ -224,6 +224,9 @@ class Cassette:
         self.play_counts = collections.Counter()
         self.dirty = False
         self.rewound = False
+        # Set when the file exists but could not be decoded. Saving must not
+        # overwrite it, or the interactions that could not be read are lost.
+        self._load_decode_error = False
 
         # Subsets of self.data to store old and played interactions
         self._old_interactions = []
@@ -458,6 +461,10 @@ class Cassette:
             self.dirty = False
 
     def _persist(self, cassette_dict):
+        if self._load_decode_error:
+            raise CassetteDecodeError(
+                f"Cassette {self._path} exists but couldn't be decoded; refusing to overwrite it.",
+            )
         if self._before_save_interaction:
             interactions = []
             for request, response in zip(cassette_dict["requests"], cassette_dict["responses"], strict=True):
@@ -500,9 +507,11 @@ class Cassette:
             pass
         except CassetteDecodeError:
             # Unlike a missing cassette, this one exists, so say why it's treated as empty (#501).
+            # Saving is refused so the undecodable file is not overwritten.
+            self._load_decode_error = True
             log.warning(
-                "Cassette %s exists but couldn't be loaded, so it's treated as empty, "
-                "and recording may overwrite it.",
+                "Cassette %s exists but couldn't be loaded, so it's treated as empty; "
+                "saving will be refused to avoid overwriting it.",
                 self._path,
                 exc_info=True,
             )
