@@ -17,6 +17,7 @@ from vcr import matchers as vcr_matchers
 from vcr.cassette import Cassette
 from vcr.errors import (
     CannotOverwriteExistingCassetteException,
+    CassetteOverwriteError,
     MissingMetadataError,
     UnhandledHTTPRequestError,
 )
@@ -1152,6 +1153,87 @@ def test_merging_falls_back_to_pairwise_matching_for_custom_matchers(tmpdir):
         "three",
         "two",
     ]
+
+
+def test_a_partially_written_cassette_is_not_overwritten(tmp_path):
+    # kevin1024's test_partial_write: another writer is part-way through
+    # replacing the file when this cassette saves. Its interactions can't be
+    # merged, so the save is refused rather than writing over them.
+    path = tmp_path / "shared.yaml"
+    with (
+        pytest.raises(CassetteOverwriteError),
+        vcr.use_cassette(str(path), record_mode="new_episodes") as cassette,
+    ):
+        cassette.append(Request("GET", "http://example.com/x", None, {}), "one")
+        path.write_text("version: 1\n")
+
+    assert path.read_text() == "version: 1\n"
+
+
+def test_a_cassette_cut_off_mid_write_is_not_overwritten(tmp_path):
+    # The same, but the other writer stopped inside a YAML value, so the file
+    # isn't even parseable.
+    path = tmp_path / "shared.yaml"
+    cut_off = "version: 1\ninteractions:\n- request:\n    uri: 'http://exa"
+    with (
+        pytest.raises(CassetteOverwriteError),
+        vcr.use_cassette(str(path), record_mode="new_episodes") as cassette,
+    ):
+        cassette.append(Request("GET", "http://example.com/x", None, {}), "one")
+        path.write_text(cut_off)
+
+    assert path.read_text() == cut_off
+
+
+def test_a_cassette_that_could_not_be_loaded_is_recorded_over(tmpdir):
+    # #501: a file that couldn't be read when the cassette was opened is treated
+    # as empty with a warning, so recording over it is what the warning said.
+    file = tmpdir.join("invalid_encoding.yml")
+    with open(file, "wb") as fd:
+        fd.write(b"\xda")
+    cassette = Cassette.load(path=str(file), record_mode="new_episodes")
+
+    cassette.append(Request("GET", "http://example.com/x", "", {}), "one")
+    cassette._save()
+
+    assert yaml.safe_load(file.read())["interactions"][0]["response"] == "one"
+
+
+def test_saving_twice_with_the_default_matchers_does_not_duplicate(tmp_path):
+    # The default match_on includes ``path``, whose key helper takes the request
+    # since #1141; the second save has to key the requests it loaded.
+    path = tmp_path / "cassette.yaml"
+    for uri in ("http://example.com/one", "http://example.com/two"):
+        with vcr.use_cassette(str(path), record_mode="new_episodes") as cassette:
+            cassette.append(Request("GET", uri, "", {}), uri)
+
+    saved = yaml.safe_load(path.read_text())["interactions"]
+    assert [interaction["request"]["uri"] for interaction in saved] == [
+        "http://example.com/one",
+        "http://example.com/two",
+    ]
+
+
+def test_merging_keeps_a_different_semicolon_parameter(tmp_path):
+    # #1141: a semicolon parameter is part of the path when matching, so two
+    # requests that differ in it are not each other's copy.
+    path = tmp_path / "cassette.yaml"
+    path.write_text(yaml.dump({"interactions": [_semicolon_interaction(";version=1", "one")]}))
+    cassette = Cassette.load(path=str(path), record_mode="new_episodes", match_on=[vcr_matchers.path])
+
+    # Another cassette replaces the file's interaction with a different one.
+    path.write_text(yaml.dump({"interactions": [_semicolon_interaction(";version=2", "two")]}))
+    cassette._save(force=True)
+
+    assert [interaction["response"] for interaction in yaml.safe_load(path.read_text())["interactions"]] == [
+        "one",
+        "two",
+    ]
+
+
+def _semicolon_interaction(parameter, response):
+    request = {"body": "", "uri": f"http://example.com/items{parameter}", "method": "GET", "headers": {}}
+    return {"request": request, "response": response}
 
 
 def test_allow_playback_repeats_while_recording():

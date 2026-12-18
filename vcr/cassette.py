@@ -10,7 +10,7 @@ import wrapt
 
 from . import matchers
 from ._handle_coroutine import handle_coroutine
-from .errors import MissingMetadataError, UnhandledHTTPRequestError
+from .errors import CassetteOverwriteError, MissingMetadataError, UnhandledHTTPRequestError
 from .filters import sensitive_data_hooks
 from .matchers import get_matchers_results, method, requests_match, uri
 from .patch import patch_cassette, validate_skip_patchers
@@ -33,7 +33,9 @@ _MATCHER_KEYS = {
     matchers.scheme: lambda request: request.scheme,
     matchers.host: lambda request: request.host,
     matchers.port: lambda request: request.port,
-    matchers.path: lambda request: matchers._normalized_path(request.path),
+    # ``_normalized_path`` takes the request since #1141, so that it can see
+    # semicolon parameters in the URI.
+    matchers.path: matchers._normalized_path,
     # ``Request.query`` is a list of pairs, so it has no hash; its repr compares
     # the same way the query matcher does.
     matchers.query: lambda request: repr(request.query),
@@ -250,6 +252,10 @@ class Cassette:
         self._path = path
         self._serializer = serializer or yamlserializer
         self._match_on = match_on
+        # Set when the file couldn't be read at load: _load() then treats it as
+        # empty and warns, so a save may record over it. A file that was readable
+        # then and isn't now is another matter, see _merge_foreign_interactions().
+        self._file_was_unreadable = False
         self._before_record_request = before_record_request or (lambda x: x)
         log.info(self._before_record_request)
         self._before_record_response = before_record_response or (lambda x: x)
@@ -550,6 +556,11 @@ class Cassette:
         Counts are per occurrence, not per distinct request: another cassette may
         have written a second response for a request this one also holds, and
         that response belongs to the file (#1121).
+
+        Saves are merged, not synchronized: a file that can't be read now is not
+        treated as empty, because it may be part-way through being written by
+        another writer and overwriting it would lose that writer's interactions.
+        Concurrent writes to one cassette file are out of scope here.
         """
         if not self._path:
             return interactions
@@ -558,8 +569,20 @@ class Cassette:
                 self._path,
                 serializer=self._serializer,
             )
-        except (CassetteNotFoundError, CassetteDecodeError):
+        except CassetteNotFoundError:
+            # Missing, or empty: there is nothing on disk to keep.
             return interactions
+        except CassetteDecodeError as err:
+            if self._file_was_unreadable:
+                # It couldn't be read when this cassette was opened either, and
+                # _load() already warned that recording may overwrite it.
+                return interactions
+            raise CassetteOverwriteError(
+                f"Not saving cassette {self._path}: the file couldn't be read as a cassette, "
+                f"so writing this cassette over it could lose interactions it holds. It may be "
+                f"part-way through being written by another writer, and concurrent writes to "
+                f"one cassette file aren't supported (#1121). Look at the file, then save again.",
+            ) from err
 
         keys, known_requests = self._known_interactions(interactions)
         merged = list(interactions)
@@ -669,6 +692,7 @@ class Cassette:
         self._persister.save_cassette(self._path, cassette_dict, serializer=self._serializer)
 
     def _load(self):
+        self._file_was_unreadable = False
         try:
             # Persisters return (requests, responses), and metadata third if the cassette has any.
             requests, responses, *metadata = self._persister.load_cassette(
@@ -700,6 +724,7 @@ class Cassette:
             pass
         except CassetteDecodeError:
             # Unlike a missing cassette, this one exists, so say why it's treated as empty (#501).
+            self._file_was_unreadable = True
             log.warning(
                 "Cassette %s exists but couldn't be loaded, so it's treated as empty, "
                 "and recording may overwrite it.",

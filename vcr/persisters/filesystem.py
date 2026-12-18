@@ -2,15 +2,8 @@
 
 from pathlib import Path
 
+from ..errors import CassetteDecodeError, CassetteNotFoundError
 from ..serialize import deserialize, serialize
-
-
-class CassetteNotFoundError(FileNotFoundError):
-    pass
-
-
-class CassetteDecodeError(ValueError):
-    pass
 
 
 class FilesystemPersister:
