@@ -18,9 +18,13 @@ def method(r1, r2):
         raise AssertionError(f"{r1.method} != {r2.method}")
 
 
-def _normalized_path(path):
+def _normalized_path(request):
     """RFC 3986 section 6.2.3: an empty path is equivalent to "/"."""
-    return path if path else "/"
+    # Request.path omits semicolon parameters from the final segment.
+    uri = request.uri
+    if isinstance(uri, str) and ";" in uri:
+        return urllib.parse.urlsplit(uri).path or "/"
+    return request.path or "/"
 
 
 def _normalized_uri(r):
@@ -56,8 +60,9 @@ def port(r1, r2):
 
 
 def path(r1, r2):
-    if _normalized_path(r1.path) != _normalized_path(r2.path):
-        raise AssertionError(f"{r1.path} != {r2.path}")
+    p1, p2 = _normalized_path(r1), _normalized_path(r2)
+    if p1 != p2:
+        raise AssertionError(f"{p1} != {p2}")
 
 
 def query(r1, r2):

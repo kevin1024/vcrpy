@@ -21,6 +21,22 @@ Source code
 Documentation
   https://vcrpy.readthedocs.io/
 
+Basic usage
+-----------
+
+Install VCR.py with ``pip install vcrpy``.
+
+.. code:: python
+
+    from urllib.request import urlopen
+    import vcr
+
+    with vcr.use_cassette('example.yaml'):
+        assert b'Example Domain' in urlopen('https://example.com/').read()
+
+The first run records the request and response in ``example.yaml``.
+Run it again and VCR.py replays the response without making a network request.
+
 Rationale
 ---------
 

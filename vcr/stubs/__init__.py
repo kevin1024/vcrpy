@@ -284,6 +284,7 @@ class VCRConnection:
 
     def request(self, method, url, body=None, headers=None, *args, **kwargs):
         """Persist the request metadata in self._vcr_request"""
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body=body, headers=headers or {})
         log.debug(f"Got {self._vcr_request}")
 
@@ -300,6 +301,7 @@ class VCRConnection:
         to start building up a request.  Usually followed by a bunch
         of putheader() calls.
         """
+        self._request_cassette = self.cassette
         self._vcr_request = Request(method=method, uri=self._uri(url), body="", headers={})
         log.debug(f"Got {self._vcr_request}")
 
@@ -330,16 +332,14 @@ class VCRConnection:
 
     def getresponse(self, _=False, **kwargs):
         """Retrieve the response"""
-        # Check to see if the cassette has a response for this request. If so,
-        # then return it
-        if self.cassette.can_play_response_for(self._vcr_request):
+        cassette = self._request_cassette
+        response = cassette._try_play_response(self._vcr_request)
+        if response is not None:
             log.info(f"Playing response for {self._vcr_request} from cassette")
-            response = self.cassette.play_response(self._vcr_request)
-            return VCRHTTPResponse(response, self._vcr_request.uri)
         else:
-            if self.cassette.write_protected and self.cassette.filter_request(self._vcr_request):
+            if cassette.write_protected and cassette.filter_request(self._vcr_request):
                 raise CannotOverwriteExistingCassetteException(
-                    cassette=self.cassette,
+                    cassette=cassette,
                     failed_request=self._vcr_request,
                 )
 
@@ -349,9 +349,9 @@ class VCRConnection:
             log.info(f"{self._vcr_request} not in cassette, sending to real server")
             # This is imported here to avoid circular import.
             # TODO(@IvanMalison): Refactor to allow normal import.
-            from vcr.patch import force_reset
+            from vcr.patch import reset_connections
 
-            with force_reset():
+            with reset_connections():
                 if self.__dict__.get("_deferred_connect"):
                     args, kwargs = self._deferred_connect
                     self._deferred_connect = None
@@ -373,7 +373,7 @@ class VCRConnection:
                 "headers": serialize_headers(response),
                 "body": {"string": response_data},
             }
-            self.cassette.append(self._vcr_request, response)
+            cassette.append(self._vcr_request, response)
         return VCRHTTPResponse(response, self._vcr_request.uri)
 
     def set_debuglevel(self, *args, **kwargs):
@@ -393,18 +393,18 @@ class VCRConnection:
             self._deferred_connect = (args, kwargs)
             return
 
-        if self.cassette.can_play_response_for(self._vcr_request):
+        if self._request_cassette.can_play_response_for(self._vcr_request):
             # We already have a response we are going to play, don't
             # actually connect
             return
 
-        if self.cassette.write_protected:
+        if self._request_cassette.write_protected:
             # Cassette is write-protected, don't actually connect
             return
 
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             return self.real_connection.connect(*args, **kwargs)
 
         self._sock = VCRFakeSocket()
@@ -426,9 +426,9 @@ class VCRConnection:
         # need to temporarily reset here because the real connection
         # inherits from the thing that we are mocking out.  Take out
         # the reset if you want to see what I mean :)
-        from vcr.patch import force_reset
+        from vcr.patch import reset_connections
 
-        with force_reset():
+        with reset_connections():
             self.real_connection = self._baseclass(*args, **kwargs)
 
         self._sock = None

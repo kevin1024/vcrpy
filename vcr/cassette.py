@@ -1,9 +1,9 @@
 import collections
 import collections.abc
-import contextlib
 import copy
 import inspect
 import logging
+import threading
 from inspect import iscoroutinefunction
 
 import wrapt
@@ -13,13 +13,14 @@ from ._handle_coroutine import handle_coroutine
 from .errors import MissingMetadataError, UnhandledHTTPRequestError
 from .filters import sensitive_data_hooks
 from .matchers import get_matchers_results, method, requests_match, uri
-from .patch import CassettePatcherBuilder, validate_skip_patchers
+from .patch import patch_cassette, validate_skip_patchers
 from .persisters.filesystem import CassetteDecodeError, CassetteNotFoundError, FilesystemPersister
 from .record_mode import RecordMode
 from .serializers import yamlserializer
 from .util import partition_dict
 
 log = logging.getLogger(__name__)
+_NO_DEFAULT = object()
 
 # Matchers whose comparison is a plain equality test on one request attribute.
 # They can be turned into a hashable key, which lets a save compare the file it
@@ -109,9 +110,7 @@ class CassetteContextDecorator:
         self.__cassette = None
 
     def _patch_generator(self, cassette):
-        with contextlib.ExitStack() as exit_stack:
-            for patcher in CassettePatcherBuilder(cassette).build():
-                exit_stack.enter_context(patcher)
+        with patch_cassette(cassette):
             log_format = "{action} context for cassette at {path}."
             log.debug(log_format.format(action="Entering", path=cassette._path))
             yield cassette
@@ -280,6 +279,7 @@ class Cassette:
         self.data = []
         # Values stored with get_metadata, saved in the cassette next to the interactions.
         self._metadata = {}
+        self._playback_lock = threading.Lock()
         self.play_counts = collections.Counter()
         self.dirty = False
         self.rewound = False
@@ -301,12 +301,14 @@ class Cassette:
 
     @property
     def play_count(self):
-        return sum(self.play_counts.values())
+        with self._playback_lock:
+            return sum(self.play_counts.values())
 
     @property
     def all_played(self):
         """Returns True if all responses have been played, False otherwise."""
-        return len(self.play_counts.values()) == len(self)
+        with self._playback_lock:
+            return len(self.play_counts) == len(self)
 
     @property
     def requests(self):
@@ -357,13 +359,23 @@ class Cassette:
             and (self.rewound or self.allow_playback_repeats)
         )
 
-    def play_response(self, request):
+    def _try_play_response(self, request):
+        # Another worker can claim the last response between checking and playing.
+        if self.can_play_response_for(request):
+            return self.play_response(request, default=None)
+        return None
+
+    def play_response(self, request, *, default=_NO_DEFAULT):
         """
         Get the response corresponding to a request, but only if it
-        hasn't been played back before, and mark it as played
+        hasn't been played back before, and mark it as played. If no
+        response is available, return default if supplied or raise.
         """
         for index, response in self._responses(request):
-            if self.play_counts[index] == 0 or self.allow_playback_repeats:
+            # Matchers can run user code. Only lock while claiming the response.
+            with self._playback_lock:
+                if self.play_counts[index] and not self.allow_playback_repeats:
+                    continue
                 # Remember each loaded interaction once, however often it's played,
                 # for drop_unused_requests. Interactions recorded now are saved anyway.
                 if self.play_counts[index] == 0 and index < self._loaded_count:
@@ -371,6 +383,8 @@ class Cassette:
                     self._played_interactions.append((self.data[index][0], response))
                 self.play_counts[index] += 1
                 return response
+        if default is not _NO_DEFAULT:
+            return default
         # The cassette doesn't contain the request asked for.
         raise UnhandledHTTPRequestError(
             f"The cassette ({self._path!r}) doesn't contain the request ({request!r}) asked for",
@@ -392,7 +406,8 @@ class Cassette:
         )
 
     def rewind(self):
-        self.play_counts = collections.Counter()
+        with self._playback_lock:
+            self.play_counts = collections.Counter()
 
     def find_requests_with_most_matches(self, request):
         """
@@ -702,8 +717,9 @@ class Cassette:
     def __contains__(self, request):
         """Return whether or not a request has been stored"""
         for index, _ in self._responses(request):
-            if self.play_counts[index] == 0 or self.allow_playback_repeats:
-                return True
+            with self._playback_lock:
+                if self.play_counts[index] == 0 or self.allow_playback_repeats:
+                    return True
         return False
 
 
