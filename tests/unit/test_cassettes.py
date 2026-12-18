@@ -4,15 +4,20 @@ import functools
 import http.client as httplib
 import inspect
 import os
+from dataclasses import dataclass
 from typing import ClassVar
 from unittest import mock
 
 import pytest
 import yaml
 
+import vcr
+import vcr.cassette as cassette_module
+from vcr import matchers as vcr_matchers
 from vcr.cassette import Cassette
 from vcr.errors import (
     CannotOverwriteExistingCassetteException,
+    CassetteOverwriteError,
     MissingMetadataError,
     UnhandledHTTPRequestError,
 )
@@ -813,6 +818,422 @@ def test_drop_unused_requests_saves_repeated_interactions_once(tmpdir):
 
     saved = yaml.safe_load(file.read())["interactions"]
     assert [interaction["request"]["uri"] for interaction in saved] == ["foo1"]
+
+
+def _shared_cassette(tmpdir, **options):
+    """Two cassettes loaded from one file before either of them saves."""
+    interactions = [
+        {"request": {"body": "", "uri": "foo1", "method": "GET", "headers": {}}, "response": "bar1"},
+        {"request": {"body": "", "uri": "foo2", "method": "GET", "headers": {}}, "response": "bar2"},
+    ]
+    file = tmpdir.join("shared_cassette.yml")
+    file.write(yaml.dump({"interactions": interactions}))
+
+    first = Cassette.load(path=str(file), record_mode="new_episodes")
+    second = Cassette.load(path=str(file), record_mode="new_episodes", **options)
+    first.append(Request("GET", "http://example.com/first", "", {}), "first")
+    first._save()
+    return file, first, second, Request._from_dict(interactions[0]["request"])
+
+
+def _saved_uris(file):
+    return [interaction["request"]["uri"] for interaction in yaml.safe_load(file.read())["interactions"]]
+
+
+def test_save_keeps_interactions_another_cassette_added(tmpdir):
+    # #1106: the cassette that saves last used to overwrite the other one's work.
+    file, _first, second, _request = _shared_cassette(tmpdir)
+
+    second.append(Request("GET", "http://example.com/second", "", {}), "second")
+    second._save()
+
+    assert sorted(_saved_uris(file)) == sorted(
+        ["foo1", "foo2", "http://example.com/first", "http://example.com/second"],
+    )
+
+
+def test_drop_unused_requests_keeps_interactions_another_cassette_added(tmpdir):
+    # The loaded interactions it did not play are dropped; the foreign ones are not.
+    file, _first, second, request = _shared_cassette(tmpdir, drop_unused_requests=True)
+
+    second.play_response(request)
+    second._save()
+
+    assert _saved_uris(file) == ["foo1", "http://example.com/first"]
+
+
+def test_saving_again_does_not_duplicate_merged_interactions(tmpdir):
+    file, _first, second, request = _shared_cassette(tmpdir, drop_unused_requests=True)
+
+    second.play_response(request)
+    second._save()
+    second._save(force=True)
+
+    assert _saved_uris(file) == ["foo1", "http://example.com/first"]
+
+
+def test_merging_keeps_repeated_interactions_written_by_another_cassette(tmpdir):
+    # A cassette can hold the same request twice with different responses; the
+    # merge must not collapse the other cassette's duplicates into one.
+    file, _first_cassette, second, _request = _shared_cassette(tmpdir)
+    request = Request("GET", "http://example.com/repeated", "", {})
+    other = Cassette.load(path=str(file), record_mode="new_episodes")
+    other.append(request, "one")
+    other.append(request, "two")
+    other._save()
+
+    second.append(Request("GET", "http://example.com/second", "", {}), "second")
+    second._save()
+
+    saved = yaml.safe_load(file.read())["interactions"]
+    repeated = [i["response"] for i in saved if i["request"]["uri"] == "http://example.com/repeated"]
+    assert repeated == ["one", "two"]
+
+
+def _two_cassettes_on_one_file(tmpdir, interactions, **options):
+    """Two cassettes loaded from one file before either of them saves."""
+    file = tmpdir.join("shared_cassette.yml")
+    file.write(yaml.dump({"interactions": interactions}))
+    return (
+        file,
+        Cassette.load(path=str(file), record_mode="new_episodes"),
+        Cassette.load(path=str(file), record_mode="new_episodes", **options),
+    )
+
+
+def _saved_responses(file):
+    return [interaction["response"] for interaction in yaml.safe_load(file.read())["interactions"]]
+
+
+def test_saving_keeps_a_second_response_another_cassette_added(tmpdir):
+    # #1121: both cassettes loaded one /x, the first added a second response for
+    # it, and the second used to write only its own view of /x back.
+    interaction = {
+        "request": {"body": "", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file, first, second = _two_cassettes_on_one_file(tmpdir, [interaction])
+    request = Request._from_dict(interaction["request"])
+
+    first.append(request, "two")
+    first._save()
+    assert _saved_responses(file) == ["one", "two"]
+
+    second.append(Request("GET", "http://example.com/y", "", {}), "another")
+    second._save()
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+    second._save(force=True)
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+
+def test_drop_unused_requests_keeps_a_second_response_another_cassette_added(tmpdir):
+    # The occurrence this cassette loaded and did not play is dropped; the
+    # response the other cassette added for the same request is not.
+    interaction = {
+        "request": {"body": "", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file, first, second = _two_cassettes_on_one_file(tmpdir, [interaction], drop_unused_requests=True)
+
+    first.append(Request._from_dict(interaction["request"]), "two")
+    first._save()
+    second._save()
+
+    assert _saved_responses(file) == ["two"]
+
+
+def test_second_response_reaches_the_file_with_pairwise_matching(tmpdir):
+    # The same case when a matcher has no key, so requests are compared pairwise.
+    interaction = {
+        "request": {"body": "one", "uri": "http://example.com/x", "method": "GET", "headers": {}},
+        "response": "one",
+    }
+    file = tmpdir.join("shared_cassette.yml")
+    file.write(yaml.dump({"interactions": [interaction]}))
+    first = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+    second = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+
+    first.append(Request("GET", "http://example.com/x", "one", {}), "two")
+    first._save()
+    second.append(Request("GET", "http://example.com/y", "another", {}), "another")
+    second._save()
+
+    assert sorted(_saved_responses(file)) == ["another", "one", "two"]
+
+
+def test_a_filtered_port_placeholder_survives_repeated_saves(tmpdir):
+    # filter_sensitive_data stores the port as <PORT>, which urlparse can't read
+    # as a port. Both sides of the merge are stored forms, so the placeholder
+    # must not raise while the cassette is saved (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    recorder = vcr.VCR(
+        record_mode="new_episodes",
+        filter_sensitive_data={"<PORT>": "12345"},
+    )
+    for name in ("x", "y"):
+        with recorder.use_cassette(path) as cassette:
+            cassette.append(Request("GET", "http://localhost:12345/" + name, "", {}), name)
+
+    with recorder.use_cassette(path) as cassette:
+        assert cassette.responses == ["x", "y"]
+
+
+def test_drop_unused_requests_with_a_filtered_port_placeholder(tmpdir):
+    # drop_unused_requests drops the loaded requests it did not play. With
+    # filter_sensitive_data the stored form holds <PORT>, so the comparison has
+    # to be made in that form, or the played request looks unused (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    record = vcr.VCR(record_mode="new_episodes", filter_sensitive_data={"<PORT>": "12345"})
+    drop = vcr.VCR(
+        record_mode="new_episodes",
+        filter_sensitive_data={"<PORT>": "12345"},
+        drop_unused_requests=True,
+    )
+    with record.use_cassette(path) as cassette:
+        cassette.append(Request("GET", "http://localhost:12345/x", "", {}), "x")
+        cassette.append(Request("GET", "http://localhost:12345/y", "", {}), "y")
+
+    with drop.use_cassette(path) as cassette:
+        assert cassette.play_response(Request("GET", "http://localhost:12345/x", "", {})) == "x"
+
+    saved = yaml.safe_load(tmpdir.join("shared_cassette.yml").read())["interactions"]
+    assert [interaction["request"]["uri"] for interaction in saved] == ["http://localhost:<PORT>/x"]
+
+
+def test_after_load_hook_change_is_not_another_cassettes_interaction(tmpdir):
+    # An after_load hook may change a request in place. The merge compares the
+    # request as it was stored, so the changed one replaces it instead of the
+    # stored one being kept as if another cassette had written it (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    with Cassette.use(path=path) as cassette:
+        cassette.append(Request("GET", "http://example.com/old", "", {}), "one")
+
+    def rename(request, response):
+        request.uri = request.uri.replace("/old", "/new")
+        return request, response
+
+    with Cassette.use(path=path, record_mode="new_episodes", after_load_interaction=rename) as cassette:
+        cassette.append(Request("GET", "http://example.com/y", "", {}), "two")
+
+    with Cassette.use(path=path) as cassette:
+        assert [request.path for request in cassette.requests] == ["/new", "/y"]
+
+
+def test_before_record_request_change_is_not_another_cassettes_interaction(tmpdir):
+    # before_record_request runs on loaded requests too (in append) and may
+    # change them in place. The merge compares against the request as stored, so
+    # the changed one replaces it instead of the stored one being kept as if
+    # another cassette had written it (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+    with Cassette.use(path=path) as cassette:
+        cassette.append(Request("GET", "http://example.com/?k=MARKER", "", {}), "one")
+
+    def scrub(request):
+        request.uri = request.uri.replace("MARKER", "X")
+        return request
+
+    with Cassette.use(path=path, record_mode="new_episodes", before_record_request=scrub) as cassette:
+        cassette.append(Request("GET", "http://example.com/y", "", {}), "two")
+
+    assert "MARKER" not in tmpdir.join("shared_cassette.yml").read()
+
+
+@dataclass
+class _UnhashableSameURI:
+    """A custom matcher that compares URIs, unhashable like most dataclasses."""
+
+    __name__ = "same_uri"
+
+    def __call__(self, request1, request2):
+        return request1.uri == request2.uri
+
+
+def test_unhashable_matcher_falls_back_to_pairwise_matching(tmpdir):
+    # Matchers are looked up in a table of keyed matchers; one that isn't
+    # hashable (a dataclass instance) must fall back to comparing requests,
+    # not raise TypeError (#1121).
+    matcher = _UnhashableSameURI()
+    path = str(tmpdir.join("shared_cassette.yml"))
+    first = Cassette.load(path=path, record_mode="new_episodes", match_on=[matcher])
+    first.append(Request("GET", "http://example.com/x", "", {}), "x")
+    first._save()
+
+    second = Cassette.load(path=path, record_mode="new_episodes", match_on=[matcher])
+    second.append(Request("GET", "http://example.com/y", "", {}), "y")
+    second._save()
+
+    saved = Cassette.load(path=path, match_on=[matcher])
+    assert saved.responses == ["x", "y"]
+    assert saved.play_response(Request("GET", "http://example.com/y", "", {})) == "y"
+
+
+def test_saving_twice_with_a_matcher_that_never_matches_does_not_duplicate(tmpdir):
+    # A save must recognize the entries it wrote itself even when the matcher
+    # matches nothing, or saving twice keeps a second copy (#1121).
+    def never(request1, request2):
+        return False
+
+    path = str(tmpdir.join("shared_cassette.yml"))
+    cassette = Cassette.load(path=path, record_mode="new_episodes", match_on=[never])
+    cassette.append(Request("GET", "http://example.com/x", "", {}), "one")
+    cassette._save()
+    cassette._save(force=True)
+
+    assert len(Cassette.load(path=path)) == 1
+
+
+def test_dropping_an_interaction_twice_keeps_another_cassettes_response(tmpdir):
+    # drop_unused_requests saves even when it has nothing to write, and the
+    # second save must not drop the occurrence the first one already dropped
+    # from the file: that occurrence is gone, and the file may hold another
+    # cassette's response for the same request (#1121).
+    path = str(tmpdir.join("shared_cassette.yml"))
+
+    def load(**options):
+        return Cassette.load(path=path, record_mode="new_episodes", **options)
+
+    def record(cassette, response):
+        cassette.append(Request("GET", "http://example.com/x", "", {}), response)
+        cassette._save()
+
+    record(load(), "one")
+    first, second = load(), load(drop_unused_requests=True)
+    record(first, "two")
+
+    second._save()
+    assert load().responses == ["two"]
+    second._save()
+    assert load().responses == ["two"]
+
+
+def test_merging_a_shared_cassette_does_not_compare_every_pair(tmpdir):
+    # Merging must not turn saving a large cassette into a quadratic scan.
+    interactions = [
+        {"request": {"body": "", "uri": f"foo{i}", "method": "GET", "headers": {}}, "response": f"bar{i}"}
+        for i in range(500)
+    ]
+    file = tmpdir.join("large_cassette.yml")
+    file.write(yaml.dump({"interactions": interactions}))
+    cassette = Cassette.load(path=str(file), record_mode="new_episodes")
+    cassette.append(Request("GET", "http://example.com/new", "", {}), "new")
+
+    calls = []
+    real_requests_match = cassette_module.requests_match
+
+    def counting_requests_match(request, other, match_on):
+        calls.append(request)
+        return real_requests_match(request, other, match_on)
+
+    with mock.patch.object(cassette_module, "requests_match", counting_requests_match):
+        cassette._save()
+
+    assert calls == []
+    assert len(_saved_uris(file)) == 501
+
+
+def test_merging_falls_back_to_pairwise_matching_for_custom_matchers(tmpdir):
+    interactions = [
+        {"request": {"body": "one", "uri": "foo1", "method": "GET", "headers": {}}, "response": "bar1"},
+    ]
+    file = tmpdir.join("body_cassette.yml")
+    file.write(yaml.dump({"interactions": interactions}))
+    first = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+    second = Cassette.load(path=str(file), record_mode="new_episodes", match_on=[vcr_matchers.body])
+    first.append(Request("GET", "http://example.com/other", "two", {}), "second")
+    first._save()
+
+    second.append(Request("GET", "http://example.com/third", "three", {}), "third")
+    second._save()
+
+    assert sorted(
+        interaction["request"]["body"] for interaction in yaml.safe_load(file.read())["interactions"]
+    ) == [
+        "one",
+        "three",
+        "two",
+    ]
+
+
+def test_a_partially_written_cassette_is_not_overwritten(tmp_path):
+    # kevin1024's test_partial_write: another writer is part-way through
+    # replacing the file when this cassette saves. Its interactions can't be
+    # merged, so the save is refused rather than writing over them.
+    path = tmp_path / "shared.yaml"
+    with (
+        pytest.raises(CassetteOverwriteError),
+        vcr.use_cassette(str(path), record_mode="new_episodes") as cassette,
+    ):
+        cassette.append(Request("GET", "http://example.com/x", None, {}), "one")
+        path.write_text("version: 1\n")
+
+    assert path.read_text() == "version: 1\n"
+
+
+def test_a_cassette_cut_off_mid_write_is_not_overwritten(tmp_path):
+    # The same, but the other writer stopped inside a YAML value, so the file
+    # isn't even parseable.
+    path = tmp_path / "shared.yaml"
+    cut_off = "version: 1\ninteractions:\n- request:\n    uri: 'http://exa"
+    with (
+        pytest.raises(CassetteOverwriteError),
+        vcr.use_cassette(str(path), record_mode="new_episodes") as cassette,
+    ):
+        cassette.append(Request("GET", "http://example.com/x", None, {}), "one")
+        path.write_text(cut_off)
+
+    assert path.read_text() == cut_off
+
+
+def test_a_cassette_that_could_not_be_loaded_is_recorded_over(tmpdir):
+    # #501: a file that couldn't be read when the cassette was opened is treated
+    # as empty with a warning, so recording over it is what the warning said.
+    file = tmpdir.join("invalid_encoding.yml")
+    with open(file, "wb") as fd:
+        fd.write(b"\xda")
+    cassette = Cassette.load(path=str(file), record_mode="new_episodes")
+
+    cassette.append(Request("GET", "http://example.com/x", "", {}), "one")
+    cassette._save()
+
+    assert yaml.safe_load(file.read())["interactions"][0]["response"] == "one"
+
+
+def test_saving_twice_with_the_default_matchers_does_not_duplicate(tmp_path):
+    # The default match_on includes ``path``, whose key helper takes the request
+    # since #1141; the second save has to key the requests it loaded.
+    path = tmp_path / "cassette.yaml"
+    for uri in ("http://example.com/one", "http://example.com/two"):
+        with vcr.use_cassette(str(path), record_mode="new_episodes") as cassette:
+            cassette.append(Request("GET", uri, "", {}), uri)
+
+    saved = yaml.safe_load(path.read_text())["interactions"]
+    assert [interaction["request"]["uri"] for interaction in saved] == [
+        "http://example.com/one",
+        "http://example.com/two",
+    ]
+
+
+def test_merging_keeps_a_different_semicolon_parameter(tmp_path):
+    # #1141: a semicolon parameter is part of the path when matching, so two
+    # requests that differ in it are not each other's copy.
+    path = tmp_path / "cassette.yaml"
+    path.write_text(yaml.dump({"interactions": [_semicolon_interaction(";version=1", "one")]}))
+    cassette = Cassette.load(path=str(path), record_mode="new_episodes", match_on=[vcr_matchers.path])
+
+    # Another cassette replaces the file's interaction with a different one.
+    path.write_text(yaml.dump({"interactions": [_semicolon_interaction(";version=2", "two")]}))
+    cassette._save(force=True)
+
+    assert [interaction["response"] for interaction in yaml.safe_load(path.read_text())["interactions"]] == [
+        "one",
+        "two",
+    ]
+
+
+def _semicolon_interaction(parameter, response):
+    request = {"body": "", "uri": f"http://example.com/items{parameter}", "method": "GET", "headers": {}}
+    return {"request": request, "response": response}
 
 
 def test_allow_playback_repeats_while_recording():
