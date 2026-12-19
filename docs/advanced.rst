@@ -56,6 +56,31 @@ Backwards compatible properties:
 -  ``url``: The ``uri`` alias
 -  ``protocol``: The ``scheme`` alias
 
+Inspecting the request body during playback
+-------------------------------------------
+
+During playback, ``cass.requests`` contains the recorded requests. VCR.py
+doesn't match on the body by default, so the current request can have a
+different body. With Requests, inspect ``response.request.body`` to check
+what your code prepared for this call.
+
+For example, suppose ``items.yaml`` contains one POST to the URL below
+with the body ``b'stored'``:
+
+.. code:: python
+
+    import requests
+    import vcr
+
+    with vcr.use_cassette('items.yaml', record_mode='none') as cass:
+        response = requests.post('https://example.test/items', data=b'current')
+        assert response.request.body == b'current'
+        assert cass.requests[0].body == b'stored'
+
+With HTTPX, use ``response.request.content`` for a byte string like this.
+For byte-for-byte matching, include ``'raw_body'`` in ``match_on``. Use
+``'body'`` to compare parsed content such as JSON.
+
 Sharing a cassette between threads
 ----------------------------------
 
