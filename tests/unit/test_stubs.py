@@ -118,3 +118,40 @@ def test_ignored_request_keeps_real_response_unread(record_mode):
         assert connection.getresponse() is response
     response.read.assert_not_called()
     assert len(connection.cassette) == 0
+
+
+def _http_response(raw):
+    # A real http.client response, read from bytes instead of a socket.
+    response = httplib.HTTPResponse(mock.Mock(makefile=lambda *args, **kwargs: BytesIO(raw)))
+    response.begin()
+    return response
+
+
+@mark.parametrize(
+    ("connection_class", "host", "port", "uri"),
+    [
+        ("HTTPConnection", "::1", 8080, "http://[::1]:8080/get?a=1"),
+        ("HTTPSConnection", "[::1]", None, "https://[::1]/get?a=1"),
+    ],
+)
+def test_ipv6_host_is_recorded_and_played_back(tmp_path, connection_class, host, port, uri):
+    # http.client keeps an IPv6 address without the brackets that a URI needs.
+    path = str(tmp_path / "ipv6.yaml")
+    response = _http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    with use_cassette(path) as cassette:
+        connection = getattr(httplib, connection_class)(host, port)
+        with (
+            mock.patch.object(connection.real_connection, "request") as real_request,
+            mock.patch.object(connection.real_connection, "getresponse", return_value=response),
+        ):
+            connection.request("GET", "/get?a=1")
+            assert connection.getresponse().read() == b"ok"
+    assert real_request.call_args.args[:2] == ("GET", "/get?a=1")
+    assert cassette.requests[0].uri == uri
+    assert cassette.requests[0].host == "::1"
+
+    with use_cassette(path, record_mode="none") as cassette:
+        connection = getattr(httplib, connection_class)(host, port)
+        connection.request("GET", "/get?a=1")
+        assert connection.getresponse().read() == b"ok"
+    assert cassette.play_count == 1
