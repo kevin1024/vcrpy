@@ -283,9 +283,9 @@ class Cassette:
         the request.
         """
         request = self._before_record_request(copy.deepcopy(request))
-            if not request:
-                return
-            for index, (stored_request, response) in enumerate(self.data):
+        if not request:
+            return
+        for index, (stored_request, response) in enumerate(self.data):
             if requests_match(request, stored_request, self._match_on):
                 yield index, response
 
