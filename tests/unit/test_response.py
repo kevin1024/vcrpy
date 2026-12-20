@@ -1,8 +1,153 @@
+import gzip
 import io
+import zlib
 
 import pytest
 
 from vcr.stubs import VCRHTTPResponse
+
+
+def _gzip_response(body, headers=None):
+    recorded = {
+        "status": {"message": "OK", "code": 200},
+        "headers": {"Content-Encoding": ["gzip"]},
+        "body": {"string": gzip.compress(body)},
+    }
+    if headers:
+        recorded["headers"].update(headers)
+    return recorded
+
+
+def test_replayed_response_read_is_raw_unless_decoding_is_asked_for():
+    # http.client callers expect the bytes as sent, and urllib3 1 decodes
+    # what it reads from this response itself, so a plain read() must not
+    # decode: the gzip header is still there for whoever does (#1116).
+    recorded = _gzip_response(b'{"answer": 42}')
+    response = VCRHTTPResponse(recorded)
+    assert response.read() == recorded["body"]["string"]
+
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'))
+    assert response.read(decode_content=True) == b'{"answer": 42}'
+    assert response.data == b'{"answer": 42}'
+
+
+def test_replayed_response_decodes_by_default_when_the_request_asked():
+    # urllib3 2 passes decode_content in request() and hands this response
+    # to the caller as its own, so read() honours what the request asked.
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'), decode_content=True)
+    assert response.read() == b'{"answer": 42}'
+
+    recorded = _gzip_response(b'{"answer": 42}')
+    response = VCRHTTPResponse(recorded, decode_content=False)
+    assert response.read() == recorded["body"]["string"]
+
+
+def test_replayed_response_returns_raw_bytes_with_decode_content_false():
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'))
+    raw = response.read(decode_content=False)
+    assert gzip.decompress(raw) == b'{"answer": 42}'
+
+
+def test_replayed_response_partial_reads_decode():
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'), decode_content=True)
+    assert response.read(5) + response.read() == b'{"answer": 42}'
+
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'))
+    raw = response.read(5, decode_content=False) + response.read(decode_content=False)
+    assert gzip.decompress(raw) == b'{"answer": 42}'
+
+
+def test_replayed_response_uncompressed_partial_raw_read_continues():
+    # With nothing to decode, raw and plain reads consume the same buffer:
+    # the first two bytes must not be handed out twice.
+    for decode_content in (None, True, False):
+        response = VCRHTTPResponse(
+            {
+                "status": {"message": "OK", "code": 200},
+                "headers": {},
+                "body": {"string": b"hello"},
+            },
+            decode_content=decode_content,
+        )
+        assert response.read(2, decode_content=False) == b"he"
+        assert response.read() == b"llo"
+
+
+def test_replayed_response_tell_follows_the_last_read():
+    # tell() reports the position in the bytes last read, raw or decoded.
+    data = gzip.compress(b"hello")
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["gzip"]},
+            "body": {"string": data},
+        },
+    )
+    assert response.read(2, decode_content=False) == data[:2]
+    assert response.tell() == 2
+    assert response.length_remaining == len(data) - 2
+
+    response = VCRHTTPResponse(_gzip_response(b'{"answer": 42}'), decode_content=True)
+    assert response.read(5) == b'{"ans'
+    assert response.tell() == 5
+
+
+def test_replayed_response_decodes_deflate():
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["deflate"]},
+            "body": {"string": zlib.compress(b'{"answer": 42}')},
+        },
+    )
+    assert response.read(decode_content=True) == b'{"answer": 42}'
+
+
+def test_replayed_response_already_decoded_body_is_returned_as_is():
+    # Cassettes recorded before raw storage kept an already-decoded body
+    # next to its Content-Encoding header (#1116).
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["gzip"]},
+            "body": {"string": b'{"answer": 42}'},
+        },
+    )
+    assert response.read(decode_content=True) == b'{"answer": 42}'
+
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["gzip"]},
+            "body": {"string": b'{"answer": 42}'},
+        },
+    )
+    assert response.read(decode_content=False) == b'{"answer": 42}'
+
+
+def test_replayed_response_already_decoded_brotli_body_is_returned_as_is():
+    # An already-decoded body can also be valid brotli data (b"3" decodes
+    # to b""), so, as in decode_response (#1114), a brotli body whose
+    # length differs from its Content-Length is left alone.
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["br"], "Content-Length": ["5"]},
+            "body": {"string": b"3"},
+        },
+    )
+    assert response.read() == b"3"
+    assert response.data == b"3"
+
+    response = VCRHTTPResponse(
+        {
+            "status": {"message": "OK", "code": 200},
+            "headers": {"Content-Encoding": ["br"], "Content-Length": ["5"]},
+            "body": {"string": b"3"},
+        },
+        decode_content=True,
+    )
+    assert response.read() == b"3"
 
 
 def test_replayed_response_can_release_connection():

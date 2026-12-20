@@ -8,6 +8,7 @@ from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
 from io import BytesIO
 
 from vcr.errors import CannotOverwriteExistingCassetteException
+from vcr.filters import AVAILABLE_DECOMPRESSORS
 from vcr.request import Request
 
 from . import compat
@@ -83,16 +84,25 @@ class VCRHTTPResponse(HTTPResponse):
     Stub response class that gets returned instead of a HTTPResponse
     """
 
-    def __init__(self, recorded_response, request_url=None):
+    def __init__(self, recorded_response, request_url=None, decode_content=None):
         self.fp = None
         if request_url:
             self.url = request_url
+        # What read() should do when the caller does not say. Only urllib3 2
+        # tells its connection (decode_content=True/False in request()) and
+        # then hands this response to the caller as its own, so only then do
+        # we decode by default. http.client callers expect the raw bytes as
+        # sent, and urllib3 1 wraps this response and decodes what it reads
+        # from it, so for them (decode_content=None) read() stays raw.
+        self._decode_content = decode_content
         self.recorded_response = recorded_response
         self.reason = recorded_response["status"]["message"]
         self.status = self.code = recorded_response["status"]["code"]
         self.version = None
         self.version_string = None
         self._content = BytesIO(self.recorded_response["body"]["string"])
+        self._decoded_content = None
+        self._active_content = None
         self._closed = False
 
         headers = self.recorded_response["headers"]
@@ -122,50 +132,123 @@ class VCRHTTPResponse(HTTPResponse):
         # self.closed from the superclass
         return self._closed
 
-    def _release_if_consumed(self):
-        if self._content.tell() == len(self.recorded_response["body"]["string"]):
+    def _decoded_body(self):
+        """Body with its Content-Encoding undone.
+
+        Cassettes recorded before raw storage kept an already-decoded
+        body next to its Content-Encoding header; the decompressors
+        return such a body unchanged, so those cassettes keep working.
+        """
+        raw = self.recorded_response["body"]["string"]
+        encoding = None
+        if isinstance(self.msg, Message):
+            encoding = self.msg.get("content-encoding")
+        if encoding:
+            encoding = encoding.strip().lower()
+            decompressor = AVAILABLE_DECOMPRESSORS.get(encoding)
+            if decompressor is not None:
+                # A body a client already decoded fails to decompress as
+                # gzip or deflate data, which have a header and a checksum.
+                # Brotli data has neither, so some decoded bodies are also
+                # brotli data: b"3" decodes to b"". As in decode_response
+                # (#1114), a brotli body whose length differs from its
+                # Content-Length was already decoded, so leave it alone.
+                if encoding == "br" and isinstance(self.msg, Message):
+                    content_length = self.msg.get("content-length")
+                    try:
+                        already_decoded = content_length is not None and int(content_length) != len(raw)
+                    except ValueError:
+                        already_decoded = False
+                    if already_decoded:
+                        return raw
+                return decompressor(raw)
+        return raw
+
+    def _body_for(self, decode_content):
+        """Buffer a read should consume: the stored (raw) bytes, unless
+        decoding was asked for, in the read or in the request."""
+        if decode_content is None:
+            decode_content = self._decode_content
+        if not decode_content:
+            return self._content
+        if self._decoded_content is None:
+            decoded = self._decoded_body()
+            if decoded == self.recorded_response["body"]["string"]:
+                # Nothing to decode (no encoding, or an old cassette's
+                # already-decoded body): raw and decoded reads consume the
+                # same buffer, so read(2, decode_content=False) followed by
+                # read() does not hand the first two bytes out twice.
+                return self._content
+            self._decoded_content = BytesIO(decoded)
+        return self._decoded_content
+
+    def _current_body(self):
+        """Buffer position methods report on: the one last read from, so
+        tell() after read(decode_content=False) is the position in the raw
+        bytes, as on a single-buffer response. Before any read, the
+        body a plain read would consume."""
+        if self._active_content is not None:
+            return self._active_content
+        return self._body_for(None)
+
+    def _release_if_consumed(self, content):
+        if content.tell() == content.getbuffer().nbytes:
             # urllib3 returns the connection to its pool once the body is read (#949).
             self.release_conn()
 
     def read(self, *args, decode_content=None, **kwargs):
-        data = self._content.read(*args, **kwargs)
-        self._release_if_consumed()
+        content = self._body_for(decode_content)
+        self._active_content = content
+        data = content.read(*args, **kwargs)
+        self._release_if_consumed(content)
         return data
 
     def read1(self, *args, **kwargs):
-        data = self._content.read1(*args, **kwargs)
-        self._release_if_consumed()
+        content = self._current_body()
+        self._active_content = content
+        data = content.read1(*args, **kwargs)
+        self._release_if_consumed(content)
         return data
 
     def readall(self):
-        return self.read()
+        content = self._current_body()
+        self._active_content = content
+        data = content.read()
+        self._release_if_consumed(content)
+        return data
 
     def readinto(self, *args, **kwargs):
-        data = self._content.readinto(*args, **kwargs)
-        self._release_if_consumed()
+        content = self._current_body()
+        self._active_content = content
+        data = content.readinto(*args, **kwargs)
+        self._release_if_consumed(content)
         return data
 
     def readline(self, *args, **kwargs):
-        data = self._content.readline(*args, **kwargs)
-        self._release_if_consumed()
+        content = self._current_body()
+        self._active_content = content
+        data = content.readline(*args, **kwargs)
+        self._release_if_consumed(content)
         return data
 
     def readlines(self, *args, **kwargs):
-        data = self._content.readlines(*args, **kwargs)
-        self._release_if_consumed()
+        content = self._current_body()
+        self._active_content = content
+        data = content.readlines(*args, **kwargs)
+        self._release_if_consumed(content)
         return data
 
     def seekable(self):
-        return self._content.seekable()
+        return self._current_body().seekable()
 
     def tell(self):
-        return self._content.tell()
+        return self._current_body().tell()
 
     def isatty(self):
-        return self._content.isatty()
+        return self._current_body().isatty()
 
     def seek(self, *args, **kwargs):
-        return self._content.seek(*args, **kwargs)
+        return self._current_body().seek(*args, **kwargs)
 
     def close(self):
         # urllib3 returns the connection to its pool when the response is
@@ -198,11 +281,12 @@ class VCRHTTPResponse(HTTPResponse):
             return default
 
     def readable(self):
-        return self._content.readable()
+        return self._current_body().readable()
 
     @property
     def length_remaining(self):
-        return self._content.getbuffer().nbytes - self._content.tell()
+        content = self._current_body()
+        return content.getbuffer().nbytes - content.tell()
 
     def get_redirect_location(self):
         """
@@ -217,7 +301,8 @@ class VCRHTTPResponse(HTTPResponse):
 
     @property
     def data(self):
-        return self._content.getbuffer().tobytes()
+        # urllib3's .data is the decoded body.
+        return self._body_for(True).getbuffer().tobytes()
 
     def json(self):
         # urllib3 2.x responses can decode a JSON body themselves.
@@ -238,7 +323,7 @@ class VCRHTTPResponse(HTTPResponse):
 
     def stream(self, amt=65536, decode_content=None):
         while True:
-            b = self.read(amt)
+            b = self.read(amt, decode_content=decode_content)
             yield b
             if not b:
                 break
@@ -285,6 +370,10 @@ class VCRConnection:
     def request(self, method, url, body=None, headers=None, *args, **kwargs):
         """Persist the request metadata in self._vcr_request"""
         self._request_cassette = self.cassette
+        # urllib3 2 passes decode_content here and expects the response it
+        # gets back to honour it; other clients do not pass it and decode
+        # (or not) themselves. Remember it for the response (#1116).
+        self._vcr_decode_content = kwargs.get("decode_content")
         self._vcr_request = Request(method=method, uri=self._uri(url), body=body, headers=headers or {})
         log.debug(f"Got {self._vcr_request}")
 
@@ -302,6 +391,7 @@ class VCRConnection:
         of putheader() calls.
         """
         self._request_cassette = self.cassette
+        self._vcr_decode_content = None
         self._vcr_request = Request(method=method, uri=self._uri(url), body="", headers={})
         log.debug(f"Got {self._vcr_request}")
 
@@ -356,16 +446,34 @@ class VCRConnection:
                     args, kwargs = self._deferred_connect
                     self._deferred_connect = None
                     self.real_connection.connect(*args, **kwargs)
-                self.real_connection.request(
-                    method=self._vcr_request.method,
-                    url=self._url(self._vcr_request.uri),
-                    body=self._vcr_request.body_bytes,
-                    headers=self._vcr_request.headers,
-                )
+                try:
+                    # Ask urllib3 for the raw bytes: with preloading, the
+                    # body would be read and decoded before we ever see it,
+                    # and the cassette would store a decoded body next to
+                    # its Content-Encoding header (#1116). Other connections
+                    # do not take these keywords and already return raw bytes.
+                    self.real_connection.request(
+                        method=self._vcr_request.method,
+                        url=self._url(self._vcr_request.uri),
+                        body=self._vcr_request.body_bytes,
+                        headers=self._vcr_request.headers,
+                        preload_content=False,
+                        decode_content=False,
+                    )
+                except TypeError:
+                    self.real_connection.request(
+                        method=self._vcr_request.method,
+                        url=self._url(self._vcr_request.uri),
+                        body=self._vcr_request.body_bytes,
+                        headers=self._vcr_request.headers,
+                    )
 
             # get the response
             response = self.real_connection.getresponse()
-            response_data = response.data if hasattr(response, "data") else response.read()
+            try:
+                response_data = response.read(decode_content=False)
+            except TypeError:
+                response_data = response.data if hasattr(response, "data") else response.read()
 
             # put the response into the cassette
             response = {
@@ -374,7 +482,11 @@ class VCRConnection:
                 "body": {"string": response_data},
             }
             cassette.append(self._vcr_request, response)
-        return VCRHTTPResponse(response, self._vcr_request.uri)
+        return VCRHTTPResponse(
+            response,
+            self._vcr_request.uri,
+            decode_content=getattr(self, "_vcr_decode_content", None),
+        )
 
     def set_debuglevel(self, *args, **kwargs):
         self.real_connection.set_debuglevel(*args, **kwargs)
