@@ -8,7 +8,7 @@ def _make_cassette(before_record_request):
         (
             Request("GET", "https://example.com/path", None, {}),
             {"status": {"code": 200, "message": "OK"}},
-        )
+        ),
     )
     cassette.rewound = True
     return cassette
