@@ -282,18 +282,18 @@ class Cassette:
         internal API, returns an iterator with all responses matching
         the request.
         """
-        request = self._before_record_request(request)
-        for index, (stored_request, response) in enumerate(self.data):
+        request = self._before_record_request(copy.deepcopy(request))
+            if not request:
+                return
+            for index, (stored_request, response) in enumerate(self.data):
             if requests_match(request, stored_request, self._match_on):
                 yield index, response
 
     def can_play_response_for(self, request):
-        request = self._before_record_request(request)
         return (
-            request
-            and request in self
-            and self.record_mode != RecordMode.ALL
+            self.record_mode != RecordMode.ALL
             and (self.rewound or self.allow_playback_repeats)
+            and request in self
         )
 
     def _try_play_response(self, request):
