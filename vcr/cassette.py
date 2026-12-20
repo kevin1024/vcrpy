@@ -264,6 +264,10 @@ class Cassette:
         request = self._before_record_request(request)
         if not request:
             return
+        self._append_filtered_request(request, response)
+
+    def _append_filtered_request(self, request, response):
+        """Add a response for a request that has already passed the request filters."""
         log.info("Appending request %s and response %s", request, response)
         # Deepcopy is here because mutation of `response` will corrupt the
         # real response.

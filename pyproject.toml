@@ -37,6 +37,7 @@ content-type = "text/x-rst"
 tests = [
     "aiohttp",
     "boto3",
+    "cachecontrol",
     "cryptography",
     # httpx-curl-cffi 0.1.7 reads Response.queue, which curl-cffi 0.17.1 removed
     # (https://github.com/lexiforest/curl_cffi/pull/888). Drop this once an httpx-curl-cffi
@@ -69,6 +70,7 @@ tests-niquests = [
     "niquests",
 ]
 tests-urllib3-1 = [
+    "cachecontrol",
     "httpbin>=0.10.3",
     "pysocks",
     "pytest",
