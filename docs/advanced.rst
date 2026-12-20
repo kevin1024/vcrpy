@@ -466,6 +466,21 @@ Here are two examples of the new functionality:
         auth_type = value.split(' ', 1)[0]
         return '{} {}'.format(auth_type, 'XXXXXX')
 
+A key can also be a compiled regular expression, to filter every header or
+parameter whose whole name it matches. Header names keep the case they were
+sent with, so use ``re.IGNORECASE`` to match them in any case. When a name and
+a pattern both match, the name wins, and when several patterns match, the first
+one wins. A form parameter's name is decoded, e.g. ``api%3Akey`` to
+``api:key``, before patterns are tried:
+
+.. code:: python
+
+    vcr = VCR(
+        filter_headers=[re.compile(r'x-.*-token', re.IGNORECASE)],
+        filter_query_parameters=[re.compile(r'.*(secret|password|key).*')],
+        filter_post_data_parameters=[(re.compile(r'.*_token'), 'XXXXXX')],
+    )
+
 Custom Request filtering
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
