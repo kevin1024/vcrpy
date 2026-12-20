@@ -3,6 +3,9 @@ Changelog
 
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
+-  Unreleased
+    - Record requests to IPv6 addresses, such as ``http://[::1]:8000/``, with the brackets in their URI when using http.client, urllib.request, requests, urllib3 and httplib2. Without them, playback with the default matchers raised ``ValueError: Port could not be cast to integer value`` and ``ignore_localhost`` didn't ignore ``::1``. Record cassettes that already hold such requests again - thanks @imharjot
+
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
     - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218

@@ -261,12 +261,11 @@ class VCRConnection:
         return f":{port}" if port != default_port else ""
 
     def _real_host(self):
-        """Returns the request host"""
-        if self.real_connection._tunnel_host:
-            # The real connection is to an HTTPS proxy
-            return self.real_connection._tunnel_host
-        else:
-            return self.real_connection.host
+        """Returns the request host, as it is written in a URI"""
+        # The tunnel host is set when the real connection is to an HTTPS proxy
+        host = self.real_connection._tunnel_host or self.real_connection.host
+        # http.client removes the brackets around an IPv6 address, which a URI needs.
+        return f"[{host}]" if ":" in host else host
 
     def _uri(self, url):
         """Returns request absolute URI"""
