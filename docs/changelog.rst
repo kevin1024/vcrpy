@@ -4,6 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
+    - Docs: show how to inspect the current request body during playback with Requests and HTTPX (#952) - thanks @Boulea7
     - Keep semicolon parameters in the final path segment when matching on ``path``, so ``/items;version=1`` no longer matches ``/items;version=2`` - thanks @hemreduru
     - ``force_reset()`` now applies to the calling thread only. Requests made by workers inside a reset still use VCR. This also fixes httplib2 requests going out to the network during playback while another thread records a request.
     - Fix ``http.client`` bypassing the cassette while another thread makes a real request. Keep the same cassette from ``request()`` or ``putrequest()`` through ``getresponse()``, even if another cassette opens in between.
