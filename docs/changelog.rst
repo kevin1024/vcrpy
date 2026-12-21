@@ -4,7 +4,7 @@ Changelog
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
 -  Unreleased
-    - Resolve relative URLs against ``base_url`` and strip embedded URL credentials into ``Authorization`` headers when recording and playing back ``aiohttp.ClientSession`` requests
+    - Resolve relative URLs against ``base_url``, strip embedded URL credentials into ``Authorization`` headers, and strip embedded credentials from saved ``Location`` response headers when recording and playing back ``aiohttp.ClientSession`` requests
 
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from http.cookies import CookieError, Morsel, SimpleCookie
 from types import SimpleNamespace
+from urllib.parse import urlsplit, urlunsplit
 
 from aiohttp import (
     ClientConnectionError,
@@ -146,6 +147,33 @@ def build_response(vcr_request, vcr_response, history):
     return response
 
 
+def _strip_location_credentials(value: str) -> str:
+    """Strip embedded userinfo from a Location header URL value.
+
+    Preserves host, port, path, query, fragment, and percent-encoding
+    unchanged, and leaves relative, non-authority, empty, or malformed values
+    untouched.
+    """
+    if not isinstance(value, str) or "@" not in value:
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return value
+    if "@" not in parts.netloc:
+        return value
+    _, _, hostinfo = parts.netloc.rpartition("@")
+    auth_prefix = f"{parts.scheme}://" if parts.scheme else "//"
+    prefix_len = len(auth_prefix)
+    if value[:prefix_len].lower() == auth_prefix and value.startswith(parts.netloc, prefix_len):
+        userinfo_len = len(parts.netloc) - len(hostinfo)
+        return value[:prefix_len] + value[prefix_len + userinfo_len :]
+    if not hostinfo:
+        rest = urlunsplit(parts._replace(scheme="", netloc=""))
+        return f"{auth_prefix}{rest}"
+    return urlunsplit(parts._replace(netloc=hostinfo))
+
+
 def _serialize_headers(headers):
     """Serialize CIMultiDictProxy to a pickle-able dict because proxy
     objects forbid pickling:
@@ -157,6 +185,20 @@ def _serialize_headers(headers):
     serialized_headers = {}
     for k, v in headers.items():
         serialized_headers.setdefault(str(k), []).append(v)
+
+    return serialized_headers
+
+
+def _serialize_response_headers(headers):
+    """Serialize response headers for the cassette, stripping embedded
+    credentials from Location header values.
+    """
+    serialized_headers = {}
+    for k, v in headers.items():
+        key = str(k)
+        if key.lower() == "location":
+            v = _strip_location_credentials(v)
+        serialized_headers.setdefault(key, []).append(v)
 
     return serialized_headers
 
@@ -188,6 +230,8 @@ def play_responses(cassette, vcr_request, kwargs):
             break
 
         next_url, _ = strip_auth_from_url(URL(response.url).join(URL(response.headers["location"])))
+        if next_url.raw_fragment:
+            next_url = next_url.with_fragment(None)
 
         # Make a stub VCR request that we can then use to look up the recorded
         # VCR request saved to the cassette. This feels a little hacky and
@@ -233,7 +277,7 @@ async def record_response(cassette, vcr_request, response):
 
     vcr_response = {
         "status": {"code": response.status, "message": response.reason},
-        "headers": _serialize_headers(response.headers),
+        "headers": _serialize_response_headers(response.headers),
         "body": body,
     }
 

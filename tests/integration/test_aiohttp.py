@@ -833,15 +833,36 @@ def _base_url_app(tag="default", received_auth=None):
             received_auth.append(request.headers.get("Authorization"))
         raise aiohttp.web.HTTPFound(f"http://user2:secret2@{request.host}/api/target")
 
+    async def redirect_auth_location_query_frag(request):
+        if received_auth is not None:
+            received_auth.append(request.headers.get("Authorization"))
+        raise aiohttp.web.HTTPFound(
+            f"http://user%402:sec%3Aret2@{request.host}/api/target?a=1&b=2#frag",
+        )
+
+    async def redirect_auth_location_proto_relative(request):
+        if received_auth is not None:
+            received_auth.append(request.headers.get("Authorization"))
+        raise aiohttp.web.HTTPFound(f"//user2:secret2@{request.host}/api/target")
+
+    async def redirect_auth_location_lowercase(request):
+        if received_auth is not None:
+            received_auth.append(request.headers.get("Authorization"))
+        return aiohttp.web.Response(
+            status=302,
+            headers={"location": f"http://user2:secret2@{request.host}/api/target"},
+        )
+
     async def target(request):
         if received_auth is not None:
             received_auth.append(request.headers.get("Authorization"))
-        return aiohttp.web.json_response(
-            {
-                "landed": request.path,
-                "authenticated": "Authorization" in request.headers,
-            },
-        )
+        data = {
+            "landed": request.path,
+            "authenticated": "Authorization" in request.headers,
+        }
+        if request.query:
+            data["query"] = list(request.query.items())
+        return aiohttp.web.json_response(data)
 
     async def set_cookie(request):
         response = aiohttp.web.Response(text="ok")
@@ -854,6 +875,9 @@ def _base_url_app(tag="default", received_auth=None):
     app.router.add_get("/other", items)
     app.router.add_get("/api/redirect", redirect)
     app.router.add_get("/api/redirect-auth-location", redirect_auth_location)
+    app.router.add_get("/api/redirect-auth-location-query-frag", redirect_auth_location_query_frag)
+    app.router.add_get("/api/redirect-auth-location-proto-relative", redirect_auth_location_proto_relative)
+    app.router.add_get("/api/redirect-auth-location-lowercase", redirect_auth_location_lowercase)
     app.router.add_get("/api/target", target)
     app.router.add_get("/api/set-cookie", set_cookie)
     return app
@@ -1507,7 +1531,7 @@ def test_base_url_conflicting_authorization_header_raises(tmpdir, header_name):
     asyncio.run(run())
 
 
-def test_base_url_redirect_location_with_credentials(tmpdir):
+def test_base_url_redirect_location_with_credentials(tmpdir, caplog):
     cassette_path = str(tmpdir.join("base_url_redirect_auth_loc.yaml"))
     expected_hop2_auth = "Basic dXNlcjI6c2VjcmV0Mg=="
     received_auth = []
@@ -1516,12 +1540,17 @@ def test_base_url_redirect_location_with_credentials(tmpdir):
         server = aiohttp.test_utils.TestServer(_base_url_app(received_auth=received_auth))
         await server.start_server()
         base_url = str(server.make_url("/"))
+        expected_location = str(server.make_url("/api/target"))
         try:
-            with vcr.use_cassette(
-                cassette_path,
-                filter_headers=["authorization"],
-                match_on=["method", "uri"],
-            ) as cass:
+            caplog.clear()
+            with (
+                caplog.at_level(logging.DEBUG),
+                vcr.use_cassette(
+                    cassette_path,
+                    filter_headers=["authorization"],
+                    match_on=["method", "uri"],
+                ) as cass,
+            ):
                 async with aiohttp.ClientSession(base_url=base_url) as session:
                     # Record a competing GET first so replay must match the stripped
                     # redirect target URI rather than falling back to the only unplayed GET.
@@ -1535,13 +1564,19 @@ def test_base_url_redirect_location_with_credentials(tmpdir):
                     str(server.make_url("/api/redirect-auth-location")),
                     str(server.make_url("/api/target")),
                 ]
+            for leaked in ("user2", "secret2", "dXNlcjI6c2VjcmV0Mg=="):
+                assert leaked not in caplog.text
 
-            with vcr.use_cassette(
-                cassette_path,
-                record_mode=vcr.mode.NONE,
-                filter_headers=["authorization"],
-                match_on=["method", "uri"],
-            ) as cass:
+            caplog.clear()
+            with (
+                caplog.at_level(logging.DEBUG),
+                vcr.use_cassette(
+                    cassette_path,
+                    record_mode=vcr.mode.NONE,
+                    filter_headers=["authorization"],
+                    match_on=["method", "uri"],
+                ) as cass,
+            ):
                 async with aiohttp.ClientSession(base_url=base_url) as session:
                     replayed = await session.get("/api/redirect-auth-location")
                     replayed_json = await replayed.json()
@@ -1559,7 +1594,175 @@ def test_base_url_redirect_location_with_credentials(tmpdir):
                     == recorded.history[0].url
                     == server.make_url("/api/redirect-auth-location")
                 )
+                assert replayed.history[0].headers["Location"] == expected_location
+            for leaked in ("user2", "secret2", "dXNlcjI6c2VjcmV0Mg=="):
+                assert leaked not in caplog.text
         finally:
             await server.close()
+
+    asyncio.run(run())
+
+    cassette_bytes = tmpdir.join("base_url_redirect_auth_loc.yaml").read_binary()
+    for leaked in (b"secret2", b"user2", b"dXNlcjI6c2VjcmV0Mg=="):
+        assert leaked not in cassette_bytes
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_target", "expected_location_suffix", "expected_auth", "leaked_tokens"),
+    [
+        pytest.param(
+            "/api/redirect-auth-location-query-frag",
+            "/api/target?a=1&b=2",
+            "/api/target?a=1&b=2#frag",
+            "Basic dXNlckAyOnNlYzpyZXQy",
+            (b"user%402", b"sec%3Aret2", b"user@2", b"sec:ret2", b"dXNlckAyOnNlYzpyZXQy"),
+            id="encoded-userinfo-query-and-fragment",
+        ),
+        pytest.param(
+            "/api/redirect-auth-location-proto-relative",
+            "/api/target",
+            "/api/target",
+            "Basic dXNlcjI6c2VjcmV0Mg==",
+            (b"user2", b"secret2", b"dXNlcjI6c2VjcmV0Mg=="),
+            id="protocol-relative-location",
+        ),
+    ],
+)
+def test_base_url_redirect_location_variants_strip_credentials(
+    tmpdir,
+    endpoint,
+    expected_target,
+    expected_location_suffix,
+    expected_auth,
+    leaked_tokens,
+):
+    cassette_path = str(tmpdir.join("redirect_location_variant.yaml"))
+    received_auth = []
+
+    async def run():
+        server = aiohttp.test_utils.TestServer(_base_url_app(received_auth=received_auth))
+        await server.start_server()
+        base_url = str(server.make_url("/"))
+        try:
+            with vcr.use_cassette(
+                cassette_path,
+                filter_headers=["authorization"],
+                match_on=["method", "uri"],
+            ) as cass:
+                async with aiohttp.ClientSession(base_url=base_url) as session:
+                    other_recorded = await (await session.get("/other")).json()
+                    recorded = await session.get(endpoint)
+                    recorded_json = await recorded.json()
+                assert received_auth == [None, None, expected_auth]
+                assert recorded_json["landed"] == "/api/target"
+                assert recorded_json["authenticated"] is True
+                assert [r.uri for r in cass.requests] == [
+                    str(server.make_url("/other")),
+                    str(server.make_url(endpoint)),
+                    str(server.make_url(expected_target)),
+                ]
+
+            with vcr.use_cassette(
+                cassette_path,
+                record_mode=vcr.mode.NONE,
+                filter_headers=["authorization"],
+                match_on=["method", "uri"],
+            ) as cass:
+                async with aiohttp.ClientSession(base_url=base_url) as session:
+                    replayed = await session.get(endpoint)
+                    replayed_json = await replayed.json()
+                    other_replayed = await (await session.get("/other")).json()
+                assert cass.play_count == 3
+                assert replayed.status == 200
+                assert replayed_json == recorded_json
+                assert other_replayed == other_recorded
+                assert replayed.url == recorded.url == server.make_url(expected_target)
+                assert len(replayed.history) == 1
+                assert replayed.history[0].headers["Location"].endswith(expected_location_suffix)
+        finally:
+            await server.close()
+
+    asyncio.run(run())
+
+    cassette_bytes = tmpdir.join("redirect_location_variant.yaml").read_binary()
+    for leaked in leaked_tokens:
+        assert leaked not in cassette_bytes
+
+
+def test_base_url_redirect_location_no_follow_lowercase_header(tmpdir):
+    cassette_path = str(tmpdir.join("redirect_no_follow.yaml"))
+
+    async def run():
+        server = aiohttp.test_utils.TestServer(_base_url_app())
+        await server.start_server()
+        base_url = str(server.make_url("/"))
+        expected_location = str(server.make_url("/api/target"))
+        try:
+            with vcr.use_cassette(cassette_path) as cass:
+                async with aiohttp.ClientSession(base_url=base_url) as session:
+                    recorded = await session.get(
+                        "/api/redirect-auth-location-lowercase",
+                        allow_redirects=False,
+                    )
+                assert recorded.status == 302
+                assert len(cass) == 1
+
+            with vcr.use_cassette(cassette_path, record_mode=vcr.mode.NONE) as cass:
+                async with aiohttp.ClientSession(base_url=base_url) as session:
+                    replayed = await session.get(
+                        "/api/redirect-auth-location-lowercase",
+                        allow_redirects=False,
+                    )
+                assert cass.play_count == 1
+                assert replayed.status == 302
+                assert replayed.history == ()
+                assert replayed.headers["location"] == expected_location
+        finally:
+            await server.close()
+
+    asyncio.run(run())
+
+    cassette_bytes = tmpdir.join("redirect_no_follow.yaml").read_binary()
+    assert b"secret2" not in cassette_bytes
+    assert b"user2" not in cassette_bytes
+
+
+def test_replay_existing_cassette_with_credentials_in_location(tmpdir):
+    """Existing cassettes that already contain credentials in Location still play back."""
+    cassette_path = str(tmpdir.join("legacy_redirect_auth_loc.yaml"))
+    cassette = vcr.cassette.Cassette(cassette_path)
+    cassette.append(
+        Request("GET", "http://example.test/api/redirect", None, {}),
+        {
+            "status": {"code": 302, "message": "Found"},
+            "headers": {"Location": ["http://user2:secret2@example.test/api/target"]},
+            "body": {"string": b""},
+        },
+    )
+    cassette.append(
+        Request("GET", "http://example.test/api/target", None, {}),
+        {
+            "status": {"code": 200, "message": "OK"},
+            "headers": {"Content-Type": ["application/json"]},
+            "body": {"string": b'{"landed": "/api/target"}'},
+        },
+    )
+    cassette._save()
+
+    async def run():
+        with vcr.use_cassette(
+            cassette_path,
+            record_mode=vcr.mode.NONE,
+            match_on=["method", "uri"],
+        ) as cass:
+            async with aiohttp.ClientSession(base_url="http://example.test/") as session:
+                replayed = await session.get("/api/redirect")
+                data = await replayed.json()
+            assert cass.play_count == 2
+            assert replayed.status == 200
+            assert data == {"landed": "/api/target"}
+            assert replayed.url == yarl.URL("http://example.test/api/target")
+            assert replayed.url.user is None
+            assert replayed.url.password is None
 
     asyncio.run(run())
