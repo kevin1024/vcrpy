@@ -3,6 +3,9 @@ Changelog
 
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
+-  Unreleased
+    - Fix a cassette overwriting interactions another cassette recorded to the same file, e.g. nested ``use_cassette()`` blocks or two ``pytest-xdist`` workers sharing one cassette. Saving keeps the interactions the cassette neither loaded nor is writing, including a second response another cassette recorded for a request this one already held, so ``drop_unused_requests`` no longer deletes recordings it never saw (#1106). Requests are compared as the cassette stores them, so ``filter_sensitive_data`` placeholders such as ``<PORT>`` and requests a ``before_record_request`` or ``after_load_interaction`` hook changes are not mistaken for another cassette's work, and an unhashable matcher or one that matches nothing no longer makes a save duplicate or drop interactions. This covers two cassettes open on one file whose saves don't overlap: the saves are merged, not synchronized. A save that finds a file it can't read as a cassette, e.g. one cut off part-way through being written by another process, raises ``CassetteOverwriteError`` instead of treating it as empty and recording over it - thanks @StrikeRougeAgent
+
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
     - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218

@@ -15,6 +15,24 @@ MAX_SHOWN_SIMILAR_REQUESTS = 3
 MAX_BODY_PREVIEW = 300
 
 
+class CassetteNotFoundError(FileNotFoundError):
+    """Raised by a persister for a cassette that isn't there, or is empty."""
+
+
+class CassetteDecodeError(ValueError):
+    """Raised by a persister for a cassette it can't read."""
+
+
+class CassetteOverwriteError(RuntimeError):
+    """Raised when saving a cassette would overwrite a file it can't read.
+
+    The file held a cassette when it was loaded, and now it doesn't, so it may be
+    part-way through being written by another writer. Writing this cassette's
+    interactions over it would lose whatever that writer has not finished
+    putting there, so the save is refused (#1121).
+    """
+
+
 class CannotOverwriteExistingCassetteException(Exception):
     """Raised when a request isn't in the cassette and the record mode doesn't allow recording it.
 

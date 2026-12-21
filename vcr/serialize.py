@@ -1,5 +1,6 @@
 import yaml
 
+from vcr.errors import CassetteDecodeError
 from vcr.request import Request
 from vcr.serializers import compat
 
@@ -48,11 +49,24 @@ def deserialize(cassette_string, serializer):
             f"There was a problem loading the cassette: {e}. "
             "If this is an old cassette, delete it and re-record.",
         ) from e
+    except yaml.YAMLError as e:
+        # A file that is being rewritten by another writer can be cut off
+        # mid-token, which is broken YAML rather than a broken cassette.
+        raise CassetteDecodeError(f"Can't read Cassette: {e}") from e
     if _looks_like_an_old_cassette(data):
         _warn_about_old_cassette_format()
 
-    requests = [Request._from_dict(r["request"]) for r in data["interactions"]]
-    responses = [compat.convert_to_bytes(r["response"]) for r in data["interactions"]]
+    interactions = data.get("interactions") if isinstance(data, dict) else None
+    if not isinstance(interactions, list):
+        # A cassette that is part-way through being written can hold the version
+        # line and nothing else yet. Say so instead of raising a KeyError.
+        raise CassetteDecodeError(
+            "Can't read Cassette: it has no list of interactions. The file may be empty, "
+            "or part-way through being written by another writer.",
+        )
+
+    requests = [Request._from_dict(r["request"]) for r in interactions]
+    responses = [compat.convert_to_bytes(r["response"]) for r in interactions]
     if data.get("metadata"):
         return requests, responses, data["metadata"]
     return requests, responses
