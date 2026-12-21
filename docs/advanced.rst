@@ -56,6 +56,123 @@ Backwards compatible properties:
 -  ``url``: The ``uri`` alias
 -  ``protocol``: The ``scheme`` alias
 
+Inspecting the request body during playback
+-------------------------------------------
+
+During playback, ``cass.requests`` contains the recorded requests. VCR.py
+doesn't match on the body by default, so the current request can have a
+different body. With Requests, inspect ``response.request.body`` to check
+what your code prepared for this call.
+
+For example, suppose ``items.yaml`` contains one POST to the URL below
+with the body ``b'stored'``:
+
+.. code:: python
+
+    import requests
+    import vcr
+
+    with vcr.use_cassette('items.yaml', record_mode='none') as cass:
+        response = requests.post('https://example.test/items', data=b'current')
+        assert response.request.body == b'current'
+        assert cass.requests[0].body == b'stored'
+
+With HTTPX, use ``response.request.content`` for a byte string like this.
+For byte-for-byte matching, include ``'raw_body'`` in ``match_on``. Use
+``'body'`` to compare parsed content such as JSON.
+
+Sharing a cassette between threads
+----------------------------------
+
+If your code uses a thread pool, open the cassette before starting the
+workers and wait for them to finish before closing it. For example:
+
+.. code:: python
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+    import vcr
+
+    urls = ["https://example.com/?id=1", "https://example.com/?id=2"]
+    with vcr.use_cassette("requests.yaml"):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(requests.get, urls))
+
+If several requests match the same interaction, any one of the workers
+can get that response. Include enough information in your matchers to
+distinguish the requests if it matters which worker gets which response.
+
+If each worker needs its own cassette, open it inside the worker and
+use a different file for each one. For example:
+
+.. code:: python
+
+    def fetch(i):
+        with vcr.use_cassette(f"request-{i}.yaml"):
+            return requests.get(urls[i])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(fetch, range(len(urls))))
+
+Each thread uses the innermost cassette it opened. If only one thread
+opens cassettes, the other threads share its cassette. Once two threads
+have cassettes open at the same time, each thread making a request needs
+its own cassette. This includes workers in a nested thread pool. A thread
+without a cassette gets a ``RuntimeError`` until all the overlapping
+cassettes have closed. This keeps a worker that finishes early from
+recording its next request in another worker's cassette.
+
+VCR still patches HTTP libraries for the whole process. Use the same
+``skip_patchers`` and ``custom_patches`` across overlapping threads.
+``vcr.patch.force_reset()`` temporarily bypasses the built-in HTTP
+patches on the calling thread. A request submitted to a worker from
+inside that block still uses the worker's cassette.
+
+The threading tests cover requests, urllib3, HTTPX and ``http.client``.
+When using ``http.client``, look up ``http.client.HTTPConnection`` or
+``http.client.HTTPSConnection`` inside the cassette. A class imported
+directly before opening it will still make real requests.
+
+Running a Python subprocess
+---------------------------
+
+If your test starts a new Python interpreter, opening a cassette in the
+test won't record requests made by the child. Install VCR.py in the
+child's virtualenv and open the cassette where the requests are made.
+
+For example, if your script calls ``myapp.main()``, you can use a small
+wrapper called ``record_child.py`` for the test.
+
+.. code:: python
+
+    import sys
+    import vcr
+
+    cassette = sys.argv.pop(1)
+    with vcr.use_cassette(cassette):
+        from myapp import main
+        result = main()
+    sys.exit(result)
+
+Pass the wrapper an absolute path so it can find the cassette even if
+the child runs in a different directory.
+
+.. code:: python
+
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    cassette = Path("cassettes/child.yaml").resolve()
+    wrapper = Path("record_child.py").resolve()
+    subprocess.run([sys.executable, str(wrapper), str(cassette)], check=True)
+
+If the child uses a separate virtualenv, replace ``sys.executable`` with
+the path to its Python interpreter. Give each process that records
+requests its own cassette file so they don't overwrite each other's
+recordings.
+
 Register your own serializer
 ----------------------------
 
@@ -163,28 +280,54 @@ Finally, register your method with VCR to use your new request matcher.
 Register your own cassette persister
 ------------------------------------
 
-Create your own persistence class, see the example below:
-
-Your custom persister must implement both ``load_cassette`` and ``save_cassette``
-methods.  The ``load_cassette`` method must return a deserialized cassette or raise
-either ``CassetteNotFoundError`` if no cassette is found, or ``CassetteDecodeError``
-if the cassette cannot be successfully deserialized.
-
-Once the persister class is defined, register with VCR like so...
+If your cassettes are getting large, you can compress the whole file
+with a custom persister. VCR runs your filters before it saves the
+cassette, so compressing the file doesn't change what your filters see.
+The same persister works with YAML and JSON.
 
 .. code:: python
 
+    import gzip
+    from pathlib import Path
+
     import vcr
+    from vcr.persisters.filesystem import CassetteNotFoundError
+    from vcr.serialize import deserialize, serialize
+
+    class GzipPersister:
+        @staticmethod
+        def load_cassette(cassette_path, serializer):
+            try:
+                data = Path(cassette_path).read_bytes()
+            except FileNotFoundError as exc:
+                raise CassetteNotFoundError(cassette_path) from exc
+            return deserialize(gzip.decompress(data).decode("utf-8"), serializer)
+
+        @staticmethod
+        def save_cassette(cassette_path, cassette_dict, serializer):
+            path = Path(cassette_path)
+            data = serialize(cassette_dict, serializer).encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(data, mtime=0))
+
     my_vcr = vcr.VCR()
+    my_vcr.register_persister(GzipPersister)
 
-    class CustomerPersister:
-        # implement Persister methods...
+    with my_vcr.use_cassette("cassettes/search.yaml.gz"):
+        ...
 
-    my_vcr.register_persister(CustomPersister)
+``load_cassette`` returns the result of ``deserialize`` and raises
+``CassetteNotFoundError`` for a missing file. If a persister raises
+``CassetteDecodeError``, VCR treats the cassette as empty and may
+overwrite it when recording. This example lets gzip errors propagate
+so a damaged file won't be overwritten.
 
-You can also use a persister for a single cassette::
+You can also pass the persister to a single cassette without registering
+it. Use the same persister and serializer when you play it back.
 
-    with my_vcr.use_cassette('fixtures/vcr_cassettes/synopsis.yaml', persister=CustomPersister):
+.. code:: python
+
+    with vcr.use_cassette("search.json.gz", serializer="json", persister=GzipPersister):
         ...
 
 Filter sensitive data from the request
@@ -230,8 +373,11 @@ A few things to keep in mind:
 - The replacement is plain text, so a value that is encoded differently
   in part of the interaction (e.g. URL-encoded in a query string, or
   escaped in JSON) needs its own entry with that encoded form.
-- Compressed response bodies are stored compressed unless you also set
+- Some HTTP clients, like httpx, hand VCR.py compressed response bodies as
+  they were sent. These are stored compressed unless you also set
   ``decode_compressed_response=True``, so a secret inside one isn't found.
+  aiohttp (by default) and urllib3 2 (also under requests) decompress them
+  first.
 - Choose placeholders and values that don't occur in the interactions by
   chance; very short values could replace unrelated text.
 
@@ -518,9 +664,9 @@ Decode compressed response
 ---------------------------
 
 When the ``decode_compressed_response`` keyword argument of a ``VCR`` object
-is set to True, VCR will decompress "gzip" and "deflate" response bodies
-before recording. This ensures that these interactions become readable and
-editable after being serialized.
+is set to True, VCR will decompress "gzip", "deflate" and, if brotli or
+brotlicffi is installed, "br" response bodies before recording. This ensures
+that these interactions become readable and editable after being serialized.
 
 .. note::
     Decompression is done before any other specified `Custom Response Filtering`_.

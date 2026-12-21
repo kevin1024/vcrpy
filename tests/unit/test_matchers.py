@@ -3,7 +3,7 @@ from unittest import mock
 
 import pytest
 
-from vcr import matchers, request
+from vcr import VCR, matchers, request
 
 # the dict contains requests with corresponding to its key difference
 # with 'base' request.
@@ -262,6 +262,16 @@ def test_query_matcher():
     assert matchers.query(req1, req3) is None
 
 
+def test_query_matcher_preserves_blank_values():
+    req1 = request.Request("GET", "http://host.com/?flag=&a=b", "", {})
+    req2 = request.Request("GET", "http://host.com/?a=b&flag=", "", {})
+    assert matchers.query(req1, req2) is None
+
+    without_blank_value = request.Request("GET", "http://host.com/?a=b", "", {})
+    with pytest.raises(AssertionError):
+        matchers.query(req1, without_blank_value)
+
+
 def test_matchers():
     assert_matcher("method")
     assert_matcher("scheme")
@@ -377,6 +387,18 @@ def test_path_matcher_treats_empty_and_root_as_equal():
     assert matchers.uri(r2, r1) is None
 
 
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("/items;version=1", "/items;version=2"), ("/items;", "/items")],
+)
+def test_path_matcher_distinguishes_final_segment_parameters(left, right):
+    r1 = request.Request("GET", "https://example.com" + left, "", {})
+    r2 = request.Request("GET", "https://example.com" + right, "", {})
+    assert r1.path == r2.path == "/items"
+    with pytest.raises(AssertionError, match=f"{left} != {right}"):
+        matchers.path(r1, r2)
+
+
 def test_path_matcher_still_distinguishes_non_root_trailing_slash():
     r1 = request.Request("GET", "https://example.com/foo", "", {})
     r2 = request.Request("GET", "https://example.com/foo/", "", {})
@@ -452,3 +474,55 @@ def test_body_matcher_diff_is_capped():
     assert len(lines) == matchers.MAX_DIFF_LINES + 1
     assert lines[-1].startswith("… (") and lines[-1].endswith(" more lines)")
     assert all(len(line) <= matchers.MAX_DIFF_LINE_LENGTH + 1 for line in lines)
+
+
+@pytest.mark.parametrize(
+    "recorded_body,new_body",
+    [
+        (b"name=&mode=edit", b"mode=edit"),
+        (b"name=", b""),
+        (b"name=&name=Alice", b"name=Alice"),
+        (b"name=&name=", b"name="),
+    ],
+)
+def test_form_body_matcher_preserves_blank_values(recorded_body, new_body):
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    recorded = request.Request("POST", "https://example.test/profile", recorded_body, headers)
+    new = request.Request("POST", "https://example.test/profile", new_body, headers)
+    with pytest.raises(AssertionError):
+        matchers.body(new, recorded)
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (b"name=&mode=edit", b"mode=edit&name="),
+        (b"name=&name=Alice", b"name=&name=%41lice"),
+        (b"name", b"name="),
+        (b"", b""),
+    ],
+)
+def test_form_body_matcher_keeps_equivalent_forms(left, right):
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert (
+        matchers.body(
+            request.Request("POST", "https://example.test/profile", left, headers),
+            request.Request("POST", "https://example.test/profile", right, headers),
+        )
+        is None
+    )
+
+
+def test_cassette_selects_response_with_matching_blank_form_values(tmp_path):
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    empty_name = request.Request("POST", "https://example.test/profile", b"name=&mode=edit", headers)
+    missing_name = request.Request("POST", "https://example.test/profile", b"mode=edit", headers)
+    path = str(tmp_path / "forms.yaml")
+    recorder = VCR(match_on=["method", "uri", "body"])
+    with recorder.use_cassette(path, record_mode="all") as cassette:
+        cassette.append(empty_name, {"body": {"string": b"empty name"}})
+        cassette.append(missing_name, {"body": {"string": b"missing name"}})
+
+    with recorder.use_cassette(path, record_mode="none") as cassette:
+        assert cassette.play_response(missing_name)["body"]["string"] == b"missing name"
+        assert cassette.play_response(empty_name)["body"]["string"] == b"empty name"

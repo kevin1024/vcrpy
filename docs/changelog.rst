@@ -5,7 +5,26 @@ All help in providing PRs to close out bug issues is appreciated. Even if that i
 
 -  Unreleased
     - Resolve relative URLs against ``base_url`` and strip embedded URL credentials into ``Authorization`` headers when recording and playing back ``aiohttp.ClientSession`` requests
-    - CI: also test with urllib3 1.26, which vcrpy supports but CI didn't test, so #1092 wasn't caught
+
+-  10.0.0
+    - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
+    - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218
+    - **Breaking:** Once two threads have cassettes open at the same time, a request from a thread without its own cassette raises ``RuntimeError`` until the overlapping cassettes close. Use the same ``skip_patchers`` and ``custom_patches`` across those threads or opening the cassette raises ``ValueError``. To share one cassette, open it before starting the workers and wait for them to finish before closing it (#1135).
+    - **Breaking:** ``vcr.patch.force_reset()`` now bypasses the built-in HTTP patches only on the calling thread. Workers still use their cassettes. Enter the reset in the worker that needs a real connection (#1052, #1135) - thanks @yeion7
+    - Require ``wrapt>=1.14.0`` (#1099) - thanks @kevin-paulson-mindbridge-ai
+    - Fix ``filter_post_data_parameters`` leaving fields in JSON bodies with a content type like ``application/json; charset=utf-8``. Check existing cassettes for values you expected to be filtered. If you match on ``body`` you may need to record them again. Also handle byte-valued Content-Type headers and leave JSON arrays and scalars alone when filtering only top-level keys (#1100, #1102) - thanks @haigou-web
+    - Preserve native, unread responses for ignored HTTP requests so CacheControl can wrap them and streams can finish after the cassette closes. Reuse the filtered request when recording without changing the request sent to the server (#1109, #1110) - thanks @mayankdhingra02
+    - Fix workers sharing a cassette playing the same response twice or losing track of the number of plays. Fix overlapping HTTPS requests with urllib3 1.26 and keep connections usable when a worker outlives a nested cassette (#849, #1135).
+    - Keep ``http.client`` on the same cassette from ``request()`` or ``putrequest()`` through ``getresponse()``. Keep other threads using their cassettes while one makes a real request, including with httplib2, urllib3 and botocore (#1052, #1135).
+    - Return connections to blocking urllib3 pools when a replayed response is closed unread or fully read with ``read1()``, ``readline()``, ``readlines()`` or ``readinto()`` (#949, #1124) - thanks @waw666waw666
+    - Remove cassette connections from botocore and urllib3-future pools on exit so later requests can reuse the client (#1122, #1123, #1135) - thanks @Keval-P
+    - Remove cassette patches even when saving fails (#1119, #1120) - thanks @itisrmk
+    - Preserve non-ASCII response header values on playback with http.client, urllib.request, requests, urllib3 and httplib2. Fix HTTPX raising ``UnicodeEncodeError`` on non-ASCII header values. Use the response charset when replaying aiohttp's ``text()`` and ``json()`` (#1125, #1126, #1127) - thanks @marco8154
+    - Preserve the HTTP version when replaying HTTPX responses (#869, #1132) - thanks @dsmolchanov
+    - Fix ``decode_compressed_response`` emptying short, already decoded Brotli bodies such as ``3``. Skip Brotli decoding when the body length differs from Content-Length. Clarify which clients record compressed bodies and when ``filter_sensitive_data`` can replace their contents (#1114, #1115) - thanks @pylaterreur
+    - Parse request URIs on first use so Python 3.16 can save and load cassettes with a ``filter_sensitive_data`` port placeholder such as ``<PORT>`` (#1134) - thanks @imeerkhurram
+    - Add a quick start to the README and examples for thread pools, gzip cassettes, Python subprocesses and checking the current request body during playback with Requests and HTTPX (#952, #1135, #1137, #1142, #1143) - thanks @Boulea7
+    - Test with urllib3 1.26 and run the niquests tests on free-threaded Python 3.15 too (#1092, #1095, #1131) - thanks @pylaterreur
 
 -  9.4.2
     - Fix urllib3 pools with ``block=True``, e.g. a requests session with ``HTTPAdapter(pool_block=True)``, waiting forever for a free connection in a cassette, or when used before, after or across cassettes. A response now returns its connection to the pool once its body has been read, as in urllib3, and vcrpy keeps a pool's free slots when it takes connections out of it as a cassette starts or stops using the pool. A response finished after its cassette has exited gives back only the slot, not the cassette's connection (#949) - thanks @nk-batman21

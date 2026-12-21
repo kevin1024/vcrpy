@@ -8,6 +8,7 @@ import pytest
 from urllib3 import encode_multipart_formdata
 
 from vcr.filters import (
+    brotli,
     decode_response,
     remove_headers,
     remove_post_data_parameters,
@@ -418,6 +419,111 @@ def test_replace_body_parameters_multipart_quoted_boundary():
     assert request.body == _multipart_request({"a": "b"}).body
 
 
+def test_replace_body_parameters_multipart_with_bytes_content_type():
+    # boto3 sends Content-Type as bytes, and a cassette that stores the header
+    # as !!binary replays it as bytes (#1100).
+    request = _multipart_request(
+        {"api_key": "secret", "a": "b"},
+        content_type=b"multipart/form-data; boundary=vcrpy-boundary",
+    )
+    replace_body_parameters(request, [("api_key", None)])
+    assert request.body == _multipart_request({"a": "b"}).body
+
+
+def test_replace_body_parameters_json_with_bytes_content_type():
+    request = Request(
+        "POST",
+        "http://google.com",
+        b'{"one": "keep", "two": "lose"}',
+        {"Content-Type": b"application/json"},
+    )
+    replace_body_parameters(request, [("two", None)])
+    assert json.loads(request.body) == {"one": "keep"}
+
+
+def test_replace_body_parameters_json_recursive_with_bytes_content_type():
+    request = Request(
+        "POST",
+        "http://google.com",
+        json.dumps(NESTED_BODY).encode(),
+        {"Content-Type": b"application/json"},
+    )
+    replace_body_parameters(request, [("token", "<TOKEN>")], recursive=True)
+    assert json.loads(request.body)["params"]["token"] == "<TOKEN>"
+
+
+@pytest.mark.parametrize("body", [b"null", b"42", b"true", b'"token"', b'["token"]'])
+def test_non_object_json_has_no_top_level_keys(body):
+    request = Request(
+        "POST",
+        "https://example.invalid",
+        body,
+        {"Content-Type": "application/json; charset=utf-8"},
+    )
+    replace_body_parameters(request, [("token", None)])
+    assert request.body == body
+
+
+def test_replace_body_parameters_json_with_charset():
+    # A plain JSON Content-Type carries a charset parameter, and comparing the
+    # raw header value against "application/json" skipped filtering for it
+    # entirely, so the secret stayed in the cassette (#1100).
+    request = Request(
+        "POST",
+        "http://google.com",
+        b'{"one": "keep", "two": "lose"}',
+        {"Content-Type": "application/json; charset=utf-8"},
+    )
+    replace_body_parameters(request, [("two", None)])
+    assert json.loads(request.body) == {"one": "keep"}
+
+
+def test_replace_body_parameters_json_recursive_with_charset():
+    request = Request(
+        "POST",
+        "http://google.com",
+        json.dumps(NESTED_BODY).encode(),
+        {"Content-Type": "application/json; charset=utf-8"},
+    )
+    replace_body_parameters(request, [("token", "<TOKEN>")], recursive=True)
+    assert json.loads(request.body)["params"]["token"] == "<TOKEN>"
+
+
+def test_replace_body_parameters_json_content_type_case_and_spacing():
+    request = Request(
+        "POST",
+        "http://google.com",
+        b'{"one": "keep", "two": "lose"}',
+        {"Content-Type": "Application/JSON ;charset=UTF-8"},
+    )
+    replace_body_parameters(request, [("two", None)])
+    assert json.loads(request.body) == {"one": "keep"}
+
+
+def test_replace_body_parameters_form_encoded_with_bytes_content_type():
+    request = Request(
+        "POST",
+        "http://google.com",
+        b"api_key=secret&a=b",
+        {"Content-Type": b"application/x-www-form-urlencoded"},
+    )
+    replace_body_parameters(request, [("api_key", None)])
+    assert request.body == b"a=b"
+
+
+def test_replace_body_parameters_bytes_content_type_non_ascii():
+    # latin-1 round-trips any byte, so an unusual header value can't raise while
+    # only the type token matters.
+    request = Request(
+        "POST",
+        "http://google.com",
+        b"a=b&api_key=secret",
+        {"Content-Type": b"application/x-www-form-urlencoded; charset=\xff\xfe"},
+    )
+    replace_body_parameters(request, [("api_key", None)])
+    assert request.body == b"a=b"
+
+
 def test_replace_body_parameters_leaves_iterator_body():
     # A generator body is recorded as an iterator body, which isn't filtered (#814).
     request = Request("POST", "http://google.com", iter([b"api_key=secret"]), {})
@@ -550,6 +656,41 @@ def test_decode_response_gzip_already_decompressed():
     }
     decoded_response = decode_response(gzip_response)
     assert decoded_response["body"]["string"] == body
+
+
+def test_decode_response_brotli_already_decompressed():
+    if brotli is None:
+        pytest.skip("Brotli is not installed")
+    # Like aiohttp and urllib3 2 record it: decoded, with the headers it was sent with.
+    # This body is also valid brotli data, which decodes to b"".
+    body = b"3"
+    brotli_response = {
+        "body": {"string": body},
+        "headers": {
+            "content-encoding": ["br"],
+            "content-length": [str(len(brotli.compress(body)))],
+        },
+    }
+    decoded_response = decode_response(brotli_response)
+    assert decoded_response["body"]["string"] == body
+    assert decoded_response["headers"]["content-length"] == [str(len(body))]
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_decode_response_brotli_empty_body(chunked):
+    if brotli is None:
+        pytest.skip("Brotli is not installed")
+    # Recorded as it was sent, e.g. by httpx: one byte, like the decoded body above.
+    compressed_body = brotli.compress(b"")
+    headers = {"content-encoding": ["br"]}
+    if chunked:
+        headers["transfer-encoding"] = ["chunked"]
+    else:
+        headers["content-length"] = [str(len(compressed_body))]
+    brotli_response = {"body": {"string": compressed_body}, "headers": headers}
+    decoded_response = decode_response(brotli_response)
+    assert decoded_response["body"]["string"] == b""
+    assert decoded_response["headers"]["content-length"] == ["0"]
 
 
 def test_replace_post_data_parameters_still_only_filters_post():
