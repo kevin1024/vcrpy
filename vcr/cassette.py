@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 class _PlaybackMiss(UnhandledHTTPRequestError):
     """No response was available when play_response tried to claim it."""
 
+
 # Matchers whose comparison is a plain equality test on one request attribute.
 # They can be turned into a hashable key, which lets a save compare the file it
 # is rewriting against the interactions it holds in linear time. A matcher that
