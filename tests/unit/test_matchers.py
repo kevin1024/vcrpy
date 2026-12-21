@@ -191,6 +191,29 @@ def test_body_matcher_does_match(r1, r2):
 
 
 @pytest.mark.parametrize(
+    "encoded",
+    [
+        # chunk extensions on the first, a later, and the last chunk
+        # (RFC 9112 section 7.1; aws-chunked sends ";chunk-signature=...")
+        b"5;ext=val\r\nhello\r\n0\r\n\r\n",
+        b"5\r\nhello\r\n6;foo=bar\r\n world\r\n0\r\n\r\n",
+        b"5\r\nhello\r\n0;done=yes\r\nTrailer: x\r\n\r\n",
+    ],
+)
+def test_body_matcher_chunk_extensions(encoded):
+    plain = b"hello world" if b"world" in encoded else b"hello"
+    r1 = request.Request("POST", "http://host.com/", plain, chunked_headers)
+    r2 = request.Request("POST", "http://host.com/", encoded, chunked_headers)
+    assert matchers.body(r1, r2) is None
+
+
+def test_body_matcher_empty_chunked_body():
+    r1 = request.Request("POST", "http://host.com/", b"", chunked_headers)
+    r2 = request.Request("POST", "http://host.com/", b"0\r\n\r\n", chunked_headers)
+    assert matchers.body(r1, r2) is None
+
+
+@pytest.mark.parametrize(
     "r1, r2",
     [
         (
