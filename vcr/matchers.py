@@ -168,7 +168,7 @@ def _header_checker(value, header="Content-Type"):
 def _dechunk(body):
     if isinstance(body, str):
         body = body.encode("utf-8")
-    elif isinstance(body, bytearray):
+    elif isinstance(body, (bytes, bytearray)):
         body = bytes(body)
     elif hasattr(body, "__iter__"):
         body = list(body)
@@ -190,26 +190,27 @@ def _dechunk(body):
     # Now decode chunked data format (https://en.wikipedia.org/wiki/Chunked_transfer_encoding)
     # Example input: b"45\r\n<69 bytes>\r\n0\r\n\r\n" where int(b"45", 16) == 69.
     CHUNK_GAP = b"\r\n"
-    BODY_LEN: int = len(body)
 
     chunks: list[bytes] = []
     pos: int = 0
 
     while True:
-        for i in range(pos, BODY_LEN):
-            if body[i] not in _HEXDIG_CODE_POINTS:
-                break
-
-        if i == 0 or body[i : i + len(CHUNK_GAP)] != CHUNK_GAP:
+        # RFC 9112 section 7.1: chunk = chunk-size [ chunk-ext ] CRLF
+        # chunk-data CRLF, and the last chunk may carry extensions too
+        # (e.g. aws-chunked sends ";chunk-signature=..."). Extensions are
+        # metadata about the chunk, not part of the body, so skip them.
+        line_end = body.find(CHUNK_GAP, pos)
+        size_field = body[pos:line_end].split(b";", 1)[0].strip(b" \t") if line_end != -1 else b""
+        if not size_field or any(byte not in _HEXDIG_CODE_POINTS for byte in size_field):
             if pos == 0:
                 return body  # i.e. assume non-chunk data
             raise ValueError("Malformed chunked data")
 
-        size_bytes = int(body[pos:i], 16)
-        if size_bytes == 0:  # i.e. well-formed ending
+        size_bytes = int(size_field, 16)
+        if size_bytes == 0:  # i.e. well-formed ending; any trailers are ignored
             return b"".join(chunks)
 
-        chunk_data_first = i + len(CHUNK_GAP)
+        chunk_data_first = line_end + len(CHUNK_GAP)
         chunk_data_after_last = chunk_data_first + size_bytes
 
         if body[chunk_data_after_last : chunk_data_after_last + len(CHUNK_GAP)] != CHUNK_GAP:
