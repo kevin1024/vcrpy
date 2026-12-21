@@ -1331,3 +1331,29 @@ def test_metadata_with_persister_without_metadata():
     cassette = Cassette.load(path=path, persister=_MemoryPersister, record_mode="new_episodes")
     assert len(cassette) == 1
     assert cassette.get_metadata("key", "value") == "value"
+
+
+def test_play_response_override_takes_only_request():
+    class CustomCassette(Cassette):
+        def play_response(self, request):
+            return super().play_response(request) + " from override"
+
+    cassette = CustomCassette("test")
+    request = Request("GET", "https://example.com/", None, {})
+    cassette.append(request, "response")
+    cassette.rewound = True
+    assert cassette._try_play_response(request) == "response from override"
+    assert cassette.play_count == 1
+
+
+def test_play_response_override_error_propagates():
+    class CustomCassette(Cassette):
+        def play_response(self, request):
+            raise UnhandledHTTPRequestError("custom failure")
+
+    cassette = CustomCassette("test")
+    request = Request("GET", "https://example.com/", None, {})
+    cassette.append(request, "response")
+    cassette.rewound = True
+    with pytest.raises(UnhandledHTTPRequestError, match="custom failure"):
+        cassette._try_play_response(request)

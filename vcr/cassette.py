@@ -20,7 +20,10 @@ from .serializers import yamlserializer
 from .util import partition_dict
 
 log = logging.getLogger(__name__)
-_NO_DEFAULT = object()
+
+
+class _PlaybackMiss(UnhandledHTTPRequestError):
+    """No response was available when play_response tried to claim it."""
 
 # Matchers whose comparison is a plain equality test on one request attribute.
 # They can be turned into a hashable key, which lets a save compare the file it
@@ -333,6 +336,10 @@ class Cassette:
         request = self._before_record_request(request)
         if not request:
             return
+        self._append_filtered_request(request, response)
+
+    def _append_filtered_request(self, request, response):
+        """Add a response for a request that has already passed the request filters."""
         log.info("Appending request %s and response %s", request, response)
         # Deepcopy is here because mutation of `response` will corrupt the
         # real response.
@@ -368,14 +375,16 @@ class Cassette:
     def _try_play_response(self, request):
         # Another worker can claim the last response between checking and playing.
         if self.can_play_response_for(request):
-            return self.play_response(request, default=None)
+            try:
+                return self.play_response(request)
+            except _PlaybackMiss:
+                return None
         return None
 
-    def play_response(self, request, *, default=_NO_DEFAULT):
+    def play_response(self, request):
         """
         Get the response corresponding to a request, but only if it
-        hasn't been played back before, and mark it as played. If no
-        response is available, return default if supplied or raise.
+        hasn't been played back before, and mark it as played.
         """
         for index, response in self._responses(request):
             # Matchers can run user code. Only lock while claiming the response.
@@ -389,10 +398,8 @@ class Cassette:
                     self._played_interactions.append((self.data[index][0], response))
                 self.play_counts[index] += 1
                 return response
-        if default is not _NO_DEFAULT:
-            return default
         # The cassette doesn't contain the request asked for.
-        raise UnhandledHTTPRequestError(
+        raise _PlaybackMiss(
             f"The cassette ({self._path!r}) doesn't contain the request ({request!r}) asked for",
         )
 
