@@ -291,7 +291,7 @@ The same persister works with YAML and JSON.
     from pathlib import Path
 
     import vcr
-    from vcr.persisters.filesystem import CassetteNotFoundError
+    from vcr.persisters.filesystem import CassetteDecodeError, CassetteNotFoundError
     from vcr.serialize import deserialize, serialize
 
     class GzipPersister:
@@ -301,7 +301,11 @@ The same persister works with YAML and JSON.
                 data = Path(cassette_path).read_bytes()
             except FileNotFoundError as exc:
                 raise CassetteNotFoundError(cassette_path) from exc
-            return deserialize(gzip.decompress(data).decode("utf-8"), serializer)
+            try:
+                text = gzip.decompress(data).decode("utf-8")
+            except (OSError, EOFError, UnicodeDecodeError) as exc:
+                raise CassetteDecodeError(f"Can't decode cassette {cassette_path}") from exc
+            return deserialize(text, serializer)
 
         @staticmethod
         def save_cassette(cassette_path, cassette_dict, serializer):
@@ -318,9 +322,10 @@ The same persister works with YAML and JSON.
 
 ``load_cassette`` returns the result of ``deserialize`` and raises
 ``CassetteNotFoundError`` for a missing file. If a persister raises
-``CassetteDecodeError``, VCR treats the cassette as empty and may
-overwrite it when recording. This example lets gzip errors propagate
-so a damaged file won't be overwritten.
+``CassetteDecodeError``, VCR propagates it when the cassette is opened,
+before the ``with`` body runs, and leaves the existing file untouched.
+This example translates gzip and encoding errors into ``CassetteDecodeError``
+so a damaged file isn't overwritten.
 
 You can also pass the persister to a single cassette without registering
 it. Use the same persister and serializer when you play it back.

@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 import yaml
 
+from vcr import use_cassette
 from vcr.cassette import Cassette
 from vcr.errors import (
     CannotOverwriteExistingCassetteException,
@@ -17,7 +18,7 @@ from vcr.errors import (
     UnhandledHTTPRequestError,
 )
 from vcr.patch import force_reset
-from vcr.persisters.filesystem import CassetteNotFoundError
+from vcr.persisters.filesystem import CassetteDecodeError, CassetteNotFoundError
 from vcr.request import Request
 from vcr.stubs import VCRHTTPSConnection
 
@@ -57,20 +58,30 @@ def test_cassette_load_invalid_encoding(tmpdir):
     a_file = tmpdir.join("invalid_encoding.yml")
     with open(a_file, "wb") as fd:
         fd.write(b"\xda")
-    a_cassette = Cassette.load(path=str(a_file))
-    assert len(a_cassette) == 0
+    with pytest.raises(CassetteDecodeError):
+        Cassette.load(path=str(a_file))
 
 
-def test_cassette_load_invalid_encoding_logs_warning(tmpdir, caplog):
+def test_use_cassette_rejects_undecodable_file_before_body(tmpdir):
     a_file = tmpdir.join("invalid_encoding.yml")
     with open(a_file, "wb") as fd:
         fd.write(b"\xda")
+    original = a_file.read_binary()
+    entered = []
 
-    with caplog.at_level("WARNING", logger="vcr.cassette"):
-        a_cassette = Cassette.load(path=str(a_file))
+    with (
+        pytest.raises(CassetteDecodeError),
+        use_cassette(str(a_file), record_mode="new_episodes") as cassette,
+    ):
+        entered.append(True)
+        cassette.append(
+            Request("GET", "http://example.com/new", None, {}),
+            {"status": {"code": 200, "message": "OK"}, "headers": {}, "body": {"string": b"new"}},
+        )
+        raise KeyError("application error")
 
-    assert len(a_cassette) == 0
-    assert any("couldn't be loaded" in record.message for record in caplog.records)
+    assert a_file.read_binary() == original
+    assert not entered
 
 
 def test_cassette_load_nonexistent_does_not_log_warning(caplog):

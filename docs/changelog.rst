@@ -3,6 +3,9 @@ Changelog
 
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
+-  Unreleased
+    - Read and write cassette files as UTF-8 instead of the locale's encoding. Opening them without one made Python report ``EncodingWarning`` when it's asked to warn about the implicit locale encoding, and on a system whose locale can't represent the text (e.g. Windows using cp936 or cp1252), a cassette holding non-ASCII text that wasn't escaped -- one edited by hand, or written by a custom serializer -- failed to load with ``UnicodeDecodeError`` and was then treated as an empty cassette, or failed to save with ``UnicodeEncodeError`` (#618). A cassette that exists but cannot be decoded now raises ``CassetteDecodeError`` when the cassette is opened, before the ``with`` body runs, and is never recorded over
+
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
     - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218
