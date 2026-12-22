@@ -261,7 +261,7 @@ Finally, register your method with VCR to use your new request matcher.
     import vcr
 
     def jurassic_matcher(r1, r2):
-        assert r1.uri == r2.uri and 'JURASSIC PARK' in r1.body, \
+        assert r1.uri == r2.uri and b'JURASSIC PARK' in r1.body, \
             'required string (JURASSIC PARK) not found in request body'
 
     my_vcr = vcr.VCR()
@@ -517,14 +517,14 @@ sensitive data from the response body:
 
 .. code:: python
 
-    def scrub_string(string, replacement=''):
+    def scrub_string(string, replacement=b''):
         def before_record_response(response):
             response['body']['string'] = response['body']['string'].replace(string, replacement)
             return response
         return before_record_response
 
     my_vcr = vcr.VCR(
-        before_record_response=scrub_string(settings.USERNAME, 'username'),
+        before_record_response=scrub_string(settings.USERNAME.encode(), b'username'),
     )
     with my_vcr.use_cassette('test.yml'):
          # your http code here
@@ -707,9 +707,10 @@ like this:
 
 ::
 
+    import vcr
     import where_the_custom_https_connection_lives
     from vcr.stubs import VCRHTTPSConnection
-    my_vcr = config.VCR(custom_patches=((where_the_custom_https_connection_lives, 'CustomHTTPSConnection', VCRHTTPSConnection),))
+    my_vcr = vcr.VCR(custom_patches=((where_the_custom_https_connection_lives, 'CustomHTTPSConnection', VCRHTTPSConnection),))
 
     @my_vcr.use_cassette(...)
 

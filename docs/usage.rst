@@ -114,7 +114,7 @@ Similar to how VCR.py returns the cassette from the context manager,
 .. code:: python
 
     self.assertEqual(len(self.cassette), 1)
-    self.assertEqual(self.cassette.requests[0].uri, 'http://example.com')
+    self.assertEqual(self.cassette.requests[0].uri, 'http://example.com/')
 
 By default cassettes will be placed in the ``cassettes`` subdirectory next to the
 test, named according to the test class and method. For example, the above test
