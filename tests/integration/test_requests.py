@@ -142,6 +142,17 @@ def test_raw_stream(tmpdir, httpbin):
         assert actual_content == expected_content
 
 
+@pytest.mark.parametrize("path", ["/bytes/1024?seed=0", "/bytes/0"])
+def test_iter_content(tmpdir, httpbin, path):
+    url = httpbin.url + path
+    expected_chunks = list(requests.get(url, stream=True).iter_content(1000))
+
+    for _ in range(2):  # one for recording, one for cassette reply
+        with vcr.use_cassette(str(tmpdir.join("iter_content.yaml"))):
+            chunks = list(requests.get(url, stream=True).iter_content(1000))
+        assert chunks == expected_chunks
+
+
 def test_cross_scheme(tmpdir, httpbin_secure, httpbin):
     """Ensure that requests between schemes are treated separately"""
     # First fetch a url under http, and then again under https and then

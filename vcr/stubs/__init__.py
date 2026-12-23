@@ -239,9 +239,9 @@ class VCRHTTPResponse(HTTPResponse):
     def stream(self, amt=65536, decode_content=None):
         while True:
             b = self.read(amt)
-            yield b
             if not b:
                 break
+            yield b
 
 
 class VCRConnection:
