@@ -936,3 +936,37 @@ def test_play_response_override_error_propagates():
     cassette.rewound = True
     with pytest.raises(UnhandledHTTPRequestError, match="custom failure"):
         cassette._try_play_response(request)
+
+
+def _record(path, *requests):
+    with Cassette.use(path=path) as cassette:
+        for request in requests:
+            cassette.append(request, {"body": {"string": b""}})
+
+
+def test_drop_unused_requests_keeps_new_recording_that_matches_a_loaded_one(tmp_path):
+    path = str(tmp_path / "cassette.yml")
+    used = Request("POST", "http://example.com/graphql", "query a", {})
+    unused = Request("GET", "http://example.com/unused", None, {})
+    new = Request("POST", "http://example.com/graphql", "query b", {})
+    _record(path, used, unused)
+
+    with Cassette.use(path=path, record_mode="new_episodes", drop_unused_requests=True) as cassette:
+        cassette.play_response(used)
+        cassette.append(new, {"body": {"string": b""}})
+
+    assert [request.body for request in Cassette.load(path=path).requests] == [b"query a", b"query b"]
+
+
+@pytest.mark.parametrize("loaded", [2, 3])
+def test_drop_unused_requests_saves_a_request_once_after_rewind(tmp_path, loaded):
+    path = str(tmp_path / "cassette.yml")
+    requests = [Request("GET", f"http://example.com/{i}", None, {}) for i in range(loaded)]
+    _record(path, *requests)
+
+    with Cassette.use(path=path, drop_unused_requests=True) as cassette:
+        cassette.play_response(requests[0])
+        cassette.rewind()
+        cassette.play_response(requests[0])
+
+    assert [request.uri for request in Cassette.load(path=path).requests] == [requests[0].uri]
