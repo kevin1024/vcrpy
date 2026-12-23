@@ -231,6 +231,9 @@ class Cassette:
         # Subsets of self.data to store old and played interactions
         self._old_interactions = []
         self._played_interactions = []
+        # Indices of the loaded entries already in _played_interactions. Unlike
+        # play_counts, rewind() keeps them.
+        self._played_loaded_indices = set()
         # Number of entries at the start of self.data that came from the file
         self._loaded_count = 0
 
@@ -324,7 +327,8 @@ class Cassette:
                     continue
                 # Remember each loaded interaction once, however often it's played,
                 # for drop_unused_requests. Interactions recorded now are saved anyway.
-                if self.play_counts[index] == 0 and index < self._loaded_count:
+                if index < self._loaded_count and index not in self._played_loaded_indices:
+                    self._played_loaded_indices.add(index)
                     # Use stored (possibly modified) request, not the raw incoming request
                     self._played_interactions.append((self.data[index][0], response))
                 self.play_counts[index] += 1
@@ -406,14 +410,7 @@ class Cassette:
 
     def _new_interactions(self):
         """List of new HTTP interactions (request/response tuples)"""
-        new_interactions = []
-        for request, response in self.data:
-            if all(
-                not requests_match(request, old_request, self._match_on)
-                for old_request, _ in self._old_interactions
-            ):
-                new_interactions.append((request, response))
-        return new_interactions
+        return self.data[self._loaded_count :]
 
     def _as_dict(self):
         return {"requests": self.requests, "responses": self.responses}
