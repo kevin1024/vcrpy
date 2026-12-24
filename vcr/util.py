@@ -69,6 +69,29 @@ class CaseInsensitiveDict(MutableMapping):
         return str(dict(self.items()))
 
 
+def _is_json_content_type(value):
+    """Whether a Content-Type header value denotes a JSON body.
+
+    Besides ``application/json`` itself, RFC 6839 structured-syntax suffixes
+    such as ``application/vnd.api+json`` and ``application/problem+json``
+    are JSON too. Parameters (``; charset=utf-8``), case, surrounding
+    whitespace and a bytes header value (boto3 sends those) are handled;
+    lookalikes such as ``application/jsonx`` are not JSON.
+    """
+    if isinstance(value, bytes):
+        # Header values are byte strings; latin-1 round-trips every byte
+        # without raising, and the ASCII type tokens stay intact.
+        value = value.decode("latin-1")
+    if not isinstance(value, str):
+        return False
+    media_type = value.split(";", 1)[0].strip().lower()
+    type_, sep, subtype = media_type.partition("/")
+    if not sep or type_.strip() != "application":
+        return False
+    subtype = subtype.strip()
+    return subtype == "json" or (subtype.endswith("+json") and len(subtype) > len("+json"))
+
+
 def partition_dict(predicate, dictionary):
     true_dict = {}
     false_dict = {}

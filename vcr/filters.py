@@ -5,7 +5,7 @@ import zlib
 from io import BytesIO
 from urllib.parse import unquote_plus, urlencode, urlparse, urlunparse
 
-from .util import CaseInsensitiveDict
+from .util import CaseInsensitiveDict, _is_json_content_type
 
 try:
     # This supports both brotli & brotlipy packages
@@ -234,17 +234,6 @@ def _content_type(request) -> str | None:
     return value
 
 
-def _media_type(request) -> str | None:
-    """The bare ``type/subtype`` of the request's Content-Type, or None.
-
-    The header carries parameters such as ``charset=utf-8`` for ordinary
-    JSON payloads, so comparing the raw value against ``application/json``
-    silently skipped body filtering for them (#1100).
-    """
-    value = _content_type(request)
-    return value.split(";")[0].strip().lower() if value else None
-
-
 def _multipart_boundary(content_type):
     """The boundary of a multipart/form-data Content-Type, or None."""
     if not content_type or not content_type.lower().startswith("multipart/form-data"):
@@ -308,7 +297,7 @@ def replace_body_parameters(request, replacements, recursive=False):
     replacements = dict(replacements)
     if recursive and isinstance(request.body, dict):
         request.body = _replace_nested_parameters(request.body, replacements, request)
-    elif recursive and _media_type(request) == "application/json":
+    elif recursive and _is_json_content_type(_content_type(request)):
         json_data = _replace_nested_parameters(json.loads(request.body), replacements, request)
         request.body = json.dumps(json_data).encode("utf-8")
     elif isinstance(request.body, dict):
@@ -321,7 +310,7 @@ def replace_body_parameters(request, replacements, recursive=False):
                 if rv is not None:
                     new_body[k] = rv
         request.body = new_body
-    elif _media_type(request) == "application/json":
+    elif _is_json_content_type(_content_type(request)):
         json_data = json.loads(request.body)
         if not isinstance(json_data, dict):
             return request

@@ -6,7 +6,7 @@ import xmlrpc.client
 from string import hexdigits
 from xml.parsers.expat import ExpatError
 
-from .util import read_body
+from .util import _is_json_content_type, read_body
 
 _HEXDIG_CODE_POINTS: set[int] = {ord(s.encode("ascii")) for s in hexdigits}
 
@@ -236,7 +236,7 @@ _checker_transformer_pairs = (
             None if body is None else urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True)
         ),
     ),
-    (_header_checker("application/json"), _transform_json),
+    (lambda headers: _is_json_content_type(headers.get("Content-Type", "")), _transform_json),
     (
         lambda request: _xml_header_checker(request) and _xmlrpc_header_checker(request),
         lambda body: None if body is None else xmlrpc.client.loads(body),
