@@ -3,6 +3,9 @@ Changelog
 
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
+-  Unreleased
+    - Play back long cassettes faster. An interaction that was already played is no longer compared with each new request, so playing 1000 requests in the order they were recorded takes 0.5 seconds instead of 6 - thanks @hasntezcan
+
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
     - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218

@@ -286,11 +286,14 @@ class Cassette:
 
     def _responses(self, request):
         """
-        internal API, returns an iterator with all responses matching
-        the request.
+        internal API, returns an iterator with the responses matching
+        the request that can still be played.
         """
         request = self._before_record_request(request)
         for index, (stored_request, response) in enumerate(self.data):
+            # Check this before matching, which is slow in cassettes with many interactions.
+            if self.play_counts[index] and not self.allow_playback_repeats:
+                continue
             if requests_match(request, stored_request, self._match_on):
                 yield index, response
 
@@ -340,7 +343,12 @@ class Cassette:
         This function isn't actually used by VCR internally, but is
         provided as an external API.
         """
-        responses = [response for index, response in self._responses(request)]
+        filtered_request = self._before_record_request(request)
+        responses = [
+            response
+            for stored_request, response in self.data
+            if requests_match(filtered_request, stored_request, self._match_on)
+        ]
 
         if responses:
             return responses

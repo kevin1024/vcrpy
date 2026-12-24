@@ -134,6 +134,29 @@ def test_cassette_cant_read_same_request_twice():
         a.play_response("foo")
 
 
+def test_cassette_compares_only_what_it_can_still_play():
+    compared = []
+
+    def same_uri(r1, r2):
+        compared.append(r2.uri)
+        return r1.uri == r2.uri
+
+    requests = [Request("GET", f"http://example.com/{i}", None, {}) for i in range(3)]
+    a = Cassette("test", match_on=[same_uri])
+    for request in requests:
+        a.append(request, request.uri)
+    a.play_response(requests[0])
+    a.play_response(requests[1])
+
+    compared.clear()
+    assert requests[0] not in a
+    assert a.play_response(requests[2]) == requests[2].uri
+    assert compared == [requests[2].uri] * 2
+
+    # responses_of still returns played responses
+    assert a.responses_of(requests[0]) == [requests[0].uri]
+
+
 def make_get_request():
     conn = httplib.HTTPConnection("www.python.org")
     conn.request("GET", "/index.html")
