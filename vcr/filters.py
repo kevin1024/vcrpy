@@ -25,6 +25,19 @@ def decompress_deflate(body):
         return body
 
 
+def decompress_raw_deflate(body):
+    """Decompress deflate data sent without the zlib header and checksum."""
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+    try:
+        decompressed = decompressor.decompress(body)
+    except zlib.error:
+        return body
+    # With no checksum, only accept a body that is exactly one complete stream.
+    if not decompressor.eof or decompressor.unused_data:
+        return body
+    return decompressed
+
+
 def decompress_gzip(body):
     # To (de-)compress gzip format, use wbits = zlib.MAX_WBITS | 16.
     try:
@@ -410,11 +423,14 @@ def decode_response(response):
         del headers["content-encoding"]
 
     body = response["body"]["string"]
-    # A body that the client already decoded fails to decompress as gzip or
-    # deflate data, which have a header and a checksum. Brotli data has
+    # A body that the client already decoded fails to decompress as gzip or zlib
+    # data, which have a header and a checksum. Brotli and raw deflate data have
     # neither, so some decoded bodies are also brotli data: b"3" decodes to b"".
-    already_decoded = encoding == "br" and _decoded_by_client(body, headers)
-    new_body = body if already_decoded else decompressor(body)
+    decoded_by_client = _decoded_by_client(body, headers)
+    new_body = body if encoding == "br" and decoded_by_client else decompressor(body)
+    if encoding == "deflate" and new_body is body and not decoded_by_client:
+        # Some servers send raw deflate data, and clients accept it too.
+        new_body = decompress_raw_deflate(body)
     response["body"]["string"] = new_body
     headers["content-length"] = [str(len(new_body))]
     response["headers"] = dict(headers)
