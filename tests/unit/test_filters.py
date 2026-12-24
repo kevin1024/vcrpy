@@ -617,6 +617,52 @@ def test_decode_response_deflate_already_decompressed():
     assert decoded_response["body"]["string"] == body
 
 
+def raw_deflate(body):
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return compressor.compress(body) + compressor.flush()
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_decode_response_raw_deflate(chunked):
+    # Some servers send deflate data without the zlib header, and clients accept it.
+    body = b"raw deflate message"
+    compressed_body = raw_deflate(body)
+    headers = {"content-encoding": ["deflate"]}
+    if not chunked:
+        headers["content-length"] = [str(len(compressed_body))]
+    decoded_response = decode_response({"body": {"string": compressed_body}, "headers": headers})
+    assert decoded_response["body"]["string"] == body
+    assert decoded_response["headers"] == {"content-length": [str(len(body))]}
+
+
+def test_decode_response_raw_deflate_already_decompressed():
+    # Like aiohttp and urllib3 2 record it: decoded, with the headers it was sent with.
+    # This body is also valid raw deflate data, which decodes to b"3".
+    body = raw_deflate(b"3")
+    deflate_response = {
+        "body": {"string": body},
+        "headers": {
+            "content-encoding": ["deflate"],
+            "content-length": [str(len(raw_deflate(body)))],
+        },
+    }
+    decoded_response = decode_response(deflate_response)
+    assert decoded_response["body"]["string"] == body
+    assert decoded_response["headers"]["content-length"] == [str(len(body))]
+
+
+@pytest.mark.parametrize("extra", [b"", b"extra"], ids=["cut off", "trailing data"])
+def test_decode_response_deflate_not_one_complete_stream(extra):
+    compressed_body = raw_deflate(b"raw deflate message")
+    body = compressed_body + extra if extra else compressed_body[:-1]
+    deflate_response = {
+        "body": {"string": body},
+        "headers": {"content-encoding": ["deflate"], "content-length": [str(len(body))]},
+    }
+    decoded_response = decode_response(deflate_response)
+    assert decoded_response["body"]["string"] == body
+
+
 def test_decode_response_gzip():
     body = b"gzip message"
 
