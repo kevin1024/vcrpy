@@ -223,6 +223,29 @@ def test_body_match_does_not_match(r1, r2):
 
 
 @pytest.mark.parametrize(
+    "content_type",
+    ["application/vnd.api+json", "application/ld+json; charset=utf-8", b"application/problem+json"],
+)
+def test_body_matcher_parses_json_suffix_content_type(content_type):
+    # "+json" media types are JSON, so key order must not matter, exactly
+    # as with application/json.
+    def req(body):
+        return request.Request("POST", "http://host.com/", body, {"Content-Type": content_type})
+
+    assert matchers.body(req('{"a": 1, "b": 2}'), req('{"b": 2, "a": 1}')) is None
+    with pytest.raises(AssertionError):
+        matchers.body(req('{"a": 1}'), req('{"a": 2}'))
+
+
+def test_body_matcher_does_not_parse_json_lookalike():
+    def req(body):
+        return request.Request("POST", "http://host.com/", body, {"Content-Type": "application/jsonx"})
+
+    with pytest.raises(AssertionError):
+        matchers.body(req('{"a": 1, "b": 2}'), req('{"b": 2, "a": 1}'))
+
+
+@pytest.mark.parametrize(
     "headers",
     [
         {"Content-Type": "application/json"},

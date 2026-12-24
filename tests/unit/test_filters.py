@@ -500,6 +500,52 @@ def test_replace_body_parameters_json_content_type_case_and_spacing():
     assert json.loads(request.body) == {"one": "keep"}
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/vnd.api+json",
+        "application/ld+json; charset=utf-8",
+        "application/problem+json",
+        "Application/VND.API+JSON ;charset=UTF-8",
+        b"application/vnd.api+json",
+    ],
+)
+def test_replace_body_parameters_json_suffix_content_type(content_type):
+    # RFC 6839 "+json" media types are JSON too; comparing the bare media
+    # type against "application/json" skipped filtering for them entirely,
+    # so the secret stayed in the cassette.
+    request = Request(
+        "POST",
+        "http://google.com",
+        b'{"one": "keep", "two": "lose"}',
+        {"Content-Type": content_type},
+    )
+    replace_body_parameters(request, [("two", None)])
+    assert json.loads(request.body) == {"one": "keep"}
+
+
+def test_replace_body_parameters_json_suffix_recursive():
+    request = Request(
+        "POST",
+        "http://google.com",
+        json.dumps(NESTED_BODY).encode(),
+        {"Content-Type": "application/vnd.api+json"},
+    )
+    replace_body_parameters(request, [("token", "<TOKEN>")], recursive=True)
+    assert json.loads(request.body)["params"]["token"] == "<TOKEN>"
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["application/jsonx", "application/vnd.api+xml", "text/plain; note=application/json"],
+)
+def test_replace_body_parameters_leaves_non_json_lookalikes(content_type):
+    body = b'{"one": "keep", "two": "lose"}'
+    request = Request("POST", "http://google.com", body, {"Content-Type": content_type})
+    replace_body_parameters(request, [("two", None)])
+    assert request.body == body
+
+
 def test_replace_body_parameters_form_encoded_with_bytes_content_type():
     request = Request(
         "POST",
