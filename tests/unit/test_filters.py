@@ -726,3 +726,18 @@ def test_replace_text():
     # The original is left untouched.
     assert original["uri"] == "http://x/?key=SECRET"
     assert original["body"] == b"token=SECRET"
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize(
+    "body",
+    [b"{invalid", gzip.compress(b'{"password": "x"}'), b'{"a": 1}\n{"a": 2}\n'],
+    ids=["malformed", "gzip", "json-lines"],
+)
+def test_replace_body_parameters_keeps_a_body_that_is_not_json(body, recursive, caplog):
+    request = Request("POST", "http://google.com", body, {"Content-Type": "application/json"})
+
+    replace_post_data_parameters(request, [("password", None)], recursive=recursive)
+
+    assert request.body == body
+    assert "was not filtered" in caplog.text
