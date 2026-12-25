@@ -108,18 +108,22 @@ def _vcr_request(cassette, real_request, real_request_body, httpx):
 
     response = cassette._try_play_response(vcr_request)
     if response is not None:
-        return vcr_request, _deserialize_response(response, httpx)
+        return None, _deserialize_response(response, httpx)
 
-    if cassette.write_protected and cassette.filter_request(vcr_request):
+    filtered_request = cassette.filter_request(vcr_request)
+    if cassette.write_protected and filtered_request:
         raise CannotOverwriteExistingCassetteException(cassette=cassette, failed_request=vcr_request)
 
     _logger.info("%s not in cassette, sending to real server", vcr_request)
 
-    return vcr_request, None
+    return filtered_request, None
 
 
-def _record_responses(cassette, vcr_request, real_response, real_response_content):
-    cassette.append(vcr_request, _serialize_response(real_response, real_response_content))
+def _record_responses(cassette, filtered_request, real_response, real_response_content):
+    cassette._append_filtered_request(
+        filtered_request,
+        _serialize_response(real_response, real_response_content),
+    )
 
 
 async def _vcr_handle_async_request(cassette, real_handle_async_request, self, real_request, httpx):
@@ -127,12 +131,16 @@ async def _vcr_handle_async_request(cassette, real_handle_async_request, self, r
     real_request_body = b"".join([part async for part in real_request.stream])
     real_request.stream = httpx.ByteStream(real_request_body)
 
-    vcr_request, vcr_response = _vcr_request(cassette, real_request, real_request_body, httpx)
+    filtered_request, vcr_response = _vcr_request(cassette, real_request, real_request_body, httpx)
 
     if vcr_response:
         return vcr_response
 
     real_response = await real_handle_async_request(self, real_request)
+    if not filtered_request:
+        # Nothing to record, so leave the body for the client to stream.
+        return real_response
+
     try:
         real_response_content = b"".join([part async for part in real_response.stream])
     except BaseException:
@@ -148,7 +156,7 @@ async def _vcr_handle_async_request(cassette, real_handle_async_request, self, r
     # Reading the response stream consumes the iterator, so we need to restore it
     real_response.stream = httpx.ByteStream(real_response_content)
 
-    _record_responses(cassette, vcr_request, real_response, real_response_content)
+    _record_responses(cassette, filtered_request, real_response, real_response_content)
 
     return real_response
 
@@ -166,12 +174,16 @@ def _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx
     real_request_body = b"".join(real_request.stream)
     real_request.stream = httpx.ByteStream(real_request_body)
 
-    vcr_request, vcr_response = _vcr_request(cassette, real_request, real_request_body, httpx)
+    filtered_request, vcr_response = _vcr_request(cassette, real_request, real_request_body, httpx)
 
     if vcr_response:
         return vcr_response
 
     real_response = real_handle_request(self, real_request)
+    if not filtered_request:
+        # Nothing to record, so leave the body for the client to stream.
+        return real_response
+
     try:
         real_response_content = b"".join(real_response.stream)
     except BaseException:
@@ -187,7 +199,7 @@ def _vcr_handle_request(cassette, real_handle_request, self, real_request, httpx
     # Reading the response stream consumes the iterator, so we need to restore it
     real_response.stream = httpx.ByteStream(real_response_content)
 
-    _record_responses(cassette, vcr_request, real_response, real_response_content)
+    _record_responses(cassette, filtered_request, real_response, real_response_content)
 
     return real_response
 
