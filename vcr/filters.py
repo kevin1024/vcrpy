@@ -401,7 +401,9 @@ def decode_response(response):
     if not content_encoding:
         return response
     encoding = content_encoding[0]
-    decompressor = AVAILABLE_DECOMPRESSORS.get(encoding)
+    # Content codings are case-insensitive tokens, and may carry
+    # surrounding whitespace, e.g. "GZip".
+    decompressor = AVAILABLE_DECOMPRESSORS.get(encoding.strip().lower())
     if not decompressor:
         return response
 
@@ -413,7 +415,7 @@ def decode_response(response):
     # A body that the client already decoded fails to decompress as gzip or
     # deflate data, which have a header and a checksum. Brotli data has
     # neither, so some decoded bodies are also brotli data: b"3" decodes to b"".
-    already_decoded = encoding == "br" and _decoded_by_client(body, headers)
+    already_decoded = encoding.strip().lower() == "br" and _decoded_by_client(body, headers)
     new_body = body if already_decoded else decompressor(body)
     response["body"]["string"] = new_body
     headers["content-length"] = [str(len(new_body))]

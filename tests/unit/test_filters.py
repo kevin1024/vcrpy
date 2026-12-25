@@ -646,6 +646,22 @@ def test_decode_response_gzip():
     assert decoded_response["headers"]["content-length"] == [str(len(body))]
 
 
+@pytest.mark.parametrize("encoding", ["GZip", " gzip "])
+def test_decode_response_gzip_encoding_case_and_whitespace(encoding):
+    body = b"gzip message"
+    gzip_response = {
+        "body": {"string": gzip.compress(body)},
+        "headers": {
+            "content-encoding": [encoding],
+            "content-length": ["177"],
+        },
+    }
+    decoded_response = decode_response(gzip_response)
+    assert decoded_response["body"]["string"] == body
+    assert "content-encoding" not in decoded_response["headers"]
+    assert decoded_response["headers"]["content-length"] == [str(len(body))]
+
+
 def test_decode_response_gzip_already_decompressed():
     body = b"gzip message"
     gzip_response = {
