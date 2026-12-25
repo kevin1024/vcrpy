@@ -1,5 +1,6 @@
 import copy
 import json
+import logging
 import re
 import zlib
 from io import BytesIO
@@ -15,6 +16,9 @@ except ImportError:
         import brotlicffi as brotli
     except ImportError:
         brotli = None
+
+
+log = logging.getLogger(__name__)
 
 
 def decompress_deflate(body):
@@ -285,6 +289,19 @@ def _replace_multipart_parameters(body, boundary, replacements, request):
     return delimiter.join([preamble, *new_parts])
 
 
+def _load_json_body(request):
+    """The parsed JSON body of the request, or None if it can't be parsed.
+
+    A body can be labeled as JSON and not be JSON: it can be malformed,
+    compressed or JSON Lines.
+    """
+    try:
+        return json.loads(request.body)
+    except ValueError:
+        log.warning("The body of %s is not valid JSON, so it was not filtered", request)
+        return None
+
+
 def replace_body_parameters(request, replacements, recursive=False):
     """Replace body parameters in request--either form data or json--according to replacements.
 
@@ -309,8 +326,10 @@ def replace_body_parameters(request, replacements, recursive=False):
     if recursive and isinstance(request.body, dict):
         request.body = _replace_nested_parameters(request.body, replacements, request)
     elif recursive and _media_type(request) == "application/json":
-        json_data = _replace_nested_parameters(json.loads(request.body), replacements, request)
-        request.body = json.dumps(json_data).encode("utf-8")
+        json_data = _load_json_body(request)
+        if json_data is not None:
+            json_data = _replace_nested_parameters(json_data, replacements, request)
+            request.body = json.dumps(json_data).encode("utf-8")
     elif isinstance(request.body, dict):
         new_body = request.body.copy()
         for k, rv in replacements.items():
@@ -322,7 +341,7 @@ def replace_body_parameters(request, replacements, recursive=False):
                     new_body[k] = rv
         request.body = new_body
     elif _media_type(request) == "application/json":
-        json_data = json.loads(request.body)
+        json_data = _load_json_body(request)
         if not isinstance(json_data, dict):
             return request
         for k, rv in replacements.items():
