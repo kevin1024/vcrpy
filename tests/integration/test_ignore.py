@@ -1,3 +1,4 @@
+import asyncio
 import json
 import queue
 import re
@@ -337,3 +338,70 @@ def test_ignored_responses_return_connections_before_exit(tmp_path, httpbin, pre
                 response.release_conn()
             assert len(cassette) == 0
         assert pool.request("GET", httpbin.url + "/bytes/4", pool_timeout=0.1, retries=False).status == 200
+
+
+@pytest.mark.parametrize("module", ["httpx", "httpx2"])
+@pytest.mark.parametrize("record_mode", ["all", "none"])
+@pytest.mark.parametrize("ignore", ["hosts", "callback"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_ignored_httpx_response_is_left_for_the_client_to_stream(
+    tmp_path,
+    module,
+    record_mode,
+    ignore,
+    asynchronous,
+):
+    httpx = pytest.importorskip(module)
+    events = []
+
+    class Stream(httpx.SyncByteStream, httpx.AsyncByteStream):
+        def __iter__(self):
+            for chunk in (b"abc", b"def"):
+                events.append(chunk)
+                yield chunk
+
+        async def __aiter__(self):
+            for chunk in self:
+                yield chunk
+
+        def close(self):
+            events.append("closed")
+
+        async def aclose(self):
+            self.close()
+
+    options = {
+        "hosts": {"ignore_hosts": ["example.invalid"]},
+        "callback": {"before_record_request": lambda request: None},
+    }[ignore]
+    use_cassette = vcr.use_cassette(str(tmp_path / "ignored.yaml"), record_mode=record_mode, **options)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Stream()))
+    request = httpx.Request("GET", "http://example.invalid/")
+
+    def stream():
+        with httpx.Client(transport=transport) as client:
+            with use_cassette as cassette:
+                response = client.send(request, stream=True)
+                assert events == []
+                chunks = response.iter_raw()
+                assert next(chunks) == b"abc"
+                assert events == [b"abc"]
+                assert len(cassette) == 0
+            assert list(chunks) == [b"def"]
+
+    async def async_stream():
+        async with httpx.AsyncClient(transport=transport) as client:
+            with use_cassette as cassette:
+                response = await client.send(request, stream=True)
+                assert events == []
+                chunks = response.aiter_raw()
+                assert await anext(chunks) == b"abc"
+                assert events == [b"abc"]
+                assert len(cassette) == 0
+            assert [chunk async for chunk in chunks] == [b"def"]
+
+    if asynchronous:
+        asyncio.run(async_stream())
+    else:
+        stream()
+    assert events == [b"abc", b"def", "closed"]
