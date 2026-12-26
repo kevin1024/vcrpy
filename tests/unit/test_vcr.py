@@ -217,6 +217,24 @@ def test_vcr_path_transformer():
             assert os.path.abspath(cassette._path) == os.path.abspath("/foo/test")
 
 
+@pytest.mark.parametrize(
+    "library_dir, path, expected",
+    [
+        # A path in the library directory is used as it is.
+        ("test", "test/login.yaml", "test/login.yaml"),
+        ("test/", "test/login.yaml", "test/login.yaml"),
+        ("/foo", "/foo/login.yaml", "/foo/login.yaml"),
+        # A name that only starts with the same characters isn't in the directory.
+        ("test", "test_login.yaml", "test/test_login.yaml"),
+        ("test", "test", "test/test"),
+        ("test", "tests/login.yaml", "test/tests/login.yaml"),
+    ],
+)
+def test_cassette_library_dir_is_compared_as_a_directory(library_dir, path, expected):
+    config = VCR(cassette_library_dir=library_dir).get_merged_config()
+    assert os.path.normpath(config["path_transformer"](path)) == os.path.normpath(expected)
+
+
 @pytest.fixture
 def random_fixture():
     return 1

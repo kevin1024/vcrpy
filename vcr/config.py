@@ -15,6 +15,14 @@ from .serializers import jsonserializer, yamlserializer
 from .util import auto_decorate, compose
 
 
+def _is_in_directory(path, directory):
+    """Whether path starts with directory as a whole, not just with the same characters."""
+    if not path.startswith(directory):
+        return False
+    separators = (os.sep, os.altsep or os.sep)
+    return directory.endswith(separators) or path[len(directory) :].startswith(separators)
+
+
 class VCR:
     @staticmethod
     def is_test_method(method_name, function):
@@ -144,7 +152,7 @@ class VCR:
 
             def add_cassette_library_dir(path):
                 path = os.fspath(path)
-                if not path.startswith(library_dir):
+                if not _is_in_directory(path, library_dir):
                     return os.path.join(library_dir, path)
                 return path
 
