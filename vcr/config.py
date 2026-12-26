@@ -261,8 +261,9 @@ class VCR:
     @staticmethod
     def _build_ignore_hosts(hosts_to_ignore):
         # Strings are host names; compiled patterns match whole host names.
+        # Request.host is always lowercase, so the case of the names is ignored.
         patterns = [host for host in hosts_to_ignore if isinstance(host, re.Pattern)]
-        names = {host for host in hosts_to_ignore if not isinstance(host, re.Pattern)}
+        names = {host.lower() for host in hosts_to_ignore if isinstance(host, str)}
 
         def filter_ignored_hosts(request):
             if hasattr(request, "host") and (

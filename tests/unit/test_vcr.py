@@ -76,6 +76,14 @@ def test_ignore_localhost_includes_ipv6():
         assert cassette.filter_request(Request("GET", "http://[::1]:8000/", "", {})) is None
 
 
+@pytest.mark.parametrize("ignored_host", ["api.example.com", "API.Example.com"])
+@pytest.mark.parametrize("request_host", ["api.example.com", "API.Example.com"])
+def test_ignore_hosts_ignores_case(ignored_host, request_host):
+    with VCR(ignore_hosts=[ignored_host]).use_cassette("test") as cassette:
+        assert cassette.filter_request(Request("GET", f"http://{request_host}/", "", {})) is None
+        assert cassette.filter_request(Request("GET", f"http://other.{request_host}/", "", {})) is not None
+
+
 def test_ignore_hosts_with_patterns():
     ignore_hosts = ["exact.example.com", re.compile(r".*\.actions\.example\.com")]
     with VCR(ignore_hosts=ignore_hosts).use_cassette("test") as cassette:
