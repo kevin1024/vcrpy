@@ -222,20 +222,28 @@ def _dechunk(body):
 
 
 def _transform_json(body):
+    if _is_parsed(body):
+        return body
     if body:
         return json.loads(body)
+
+
+def _transform_form(body):
+    if body is None or _is_parsed(body):
+        return body
+    return urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True)
+
+
+def _is_parsed(body):
+    """Whether a body is the object given to aiohttp's ``json`` or ``data``, not what's sent."""
+    return body is not None and not isinstance(body, (bytes, bytearray, str))
 
 
 _xml_header_checker = _header_checker("text/xml")
 _xmlrpc_header_checker = _header_checker("xmlrpc", header="User-Agent")
 _checker_transformer_pairs = (
     (_header_checker("chunked", header="Transfer-Encoding"), _dechunk),
-    (
-        _header_checker("application/x-www-form-urlencoded"),
-        lambda body: (
-            None if body is None else urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True)
-        ),
-    ),
+    (_header_checker("application/x-www-form-urlencoded"), _transform_form),
     (_header_checker("application/json"), _transform_json),
     (
         lambda request: _xml_header_checker(request) and _xmlrpc_header_checker(request),

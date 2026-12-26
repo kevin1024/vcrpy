@@ -526,3 +526,23 @@ def test_cassette_selects_response_with_matching_blank_form_values(tmp_path):
     with recorder.use_cassette(path, record_mode="none") as cassette:
         assert cassette.play_response(missing_name)["body"]["string"] == b"missing name"
         assert cassette.play_response(empty_name)["body"]["string"] == b"empty name"
+
+
+@pytest.mark.parametrize(
+    "content_type, recorded_body, different_body",
+    [
+        ("application/json", {"a": 1}, {"a": 2}),
+        ("application/json", [1, 2], [2, 1]),
+        ("application/json", 1, 2),
+        ("application/x-www-form-urlencoded", {"a": "1"}, {"a": "2"}),
+        ("application/x-www-form-urlencoded", [("a", "1")], [("a", "2")]),
+    ],
+)
+def test_body_matcher_accepts_bodies_that_are_already_parsed(content_type, recorded_body, different_body):
+    # aiohttp's ``json`` and ``data`` arguments are recorded as the objects they are.
+    def make_request(body):
+        return request.Request("POST", "http://host.com/", body, {"Content-Type": content_type})
+
+    matchers.body(make_request(recorded_body), make_request(recorded_body))
+    with pytest.raises(AssertionError):
+        matchers.body(make_request(different_body), make_request(recorded_body))
