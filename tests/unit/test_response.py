@@ -117,6 +117,18 @@ def test_close_after_full_read_returns_connection_once():
     assert response._connection is None
 
 
+@pytest.mark.parametrize(
+    "body, chunks",
+    [
+        (b"recorded body", [b"recorded", b" body"]),
+        (b"", []),
+    ],
+)
+def test_stream_never_yields_empty_bytes(body, chunks):
+    response, _, _ = _response_with_pool(body)
+    assert list(response.stream(8)) == chunks
+
+
 def test_response_should_have_headers_field():
     recorded_response = {
         "status": {"message": "OK", "code": 200},
