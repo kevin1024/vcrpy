@@ -804,3 +804,23 @@ def test_ignore_localhost_does_not_read_response_body(tmpdir, httpbin):
         body = asyncio.run(run())
         assert json.loads(body)["url"].endswith("/get")
         assert len(cass) == 0
+
+
+@pytest.mark.parametrize(
+    "content_type, kwargs",
+    [
+        ("application/json", {"json": {"a": 1}}),
+        ("application/x-www-form-urlencoded", {"data": {"a": "1"}}),
+    ],
+)
+def test_match_on_body_with_explicit_content_type(tmpdir, httpbin, content_type, kwargs):
+    kwargs = {**kwargs, "headers": {"Content-Type": content_type}}
+    path = str(tmpdir.join("body.yaml"))
+
+    with vcr.use_cassette(path, match_on=["method", "uri", "body"]):
+        _, recorded = post(httpbin.url + "/post", **kwargs)
+
+    with vcr.use_cassette(path, match_on=["method", "uri", "body"], record_mode="none") as cass:
+        _, replayed = post(httpbin.url + "/post", **kwargs)
+        assert replayed == recorded
+        assert cass.play_count == 1
