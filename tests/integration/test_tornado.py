@@ -5,6 +5,7 @@ import functools
 import inspect
 import json
 import os
+import socket
 import ssl
 
 import pytest
@@ -408,3 +409,16 @@ def test_request_time_is_set(get_client, tmpdir, httpbin):
         response = yield get(client, url)
         assert response.request_time is not None
         assert cass.play_count == 1
+
+
+@gen_test
+def test_connection_errors_are_not_recorded(get_client, tmpdir):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}/"
+
+    with vcr.use_cassette(str(tmpdir.join("refused.yaml"))) as cass:
+        # simple_httpclient raises the socket's error, curl_httpclient an HTTPError.
+        with pytest.raises((OSError, http.HTTPError)):
+            yield get(get_client(), url)
+        assert len(cass) == 0

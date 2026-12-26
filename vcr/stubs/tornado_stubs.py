@@ -75,6 +75,11 @@ def vcr_fetch_impl(get_cassette, real_fetch_impl):
                 return callback(response)
 
             def new_callback(response):
+                if response.code == 599:
+                    # Tornado's own code for "no HTTP response was received", e.g. a refused
+                    # connection or a timeout. There's nothing from the server to record.
+                    return callback(response)
+
                 headers = [(k, response.headers.get_list(k)) for k in response.headers]
 
                 vcr_response = {
