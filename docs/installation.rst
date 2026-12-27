@@ -15,6 +15,7 @@ The following HTTP libraries are supported:
 
 -  ``aiohttp``
 -  ``boto3``
+-  ``docker`` (HTTP requests over Unix sockets)
 -  ``http.client``
 -  ``httplib2``
 -  ``requests`` (>=2.16.2 versions)

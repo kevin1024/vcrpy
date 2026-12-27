@@ -840,6 +840,33 @@ class CassettePatcherBuilder:
             (module_patch,),
             self._build_patchers_from_mock_triples(mock_triples),
             connection_removers,
+            self._docker_unix_patchers(stubs),
+        )
+
+    def _docker_unix_patchers(self, stubs):
+        try:
+            from docker.transport.unixconn import UnixHTTPConnection, UnixHTTPConnectionPool
+        except ImportError:
+            return ()
+
+        class VCRUnixHTTPConnection(stubs.VCRRequestsHTTPConnection):
+            _baseclass = UnixHTTPConnection
+
+        stub = self._get_cassette_subclass(VCRUnixHTTPConnection)
+        remover = ConnectionRemover(stub)
+
+        # Docker constructs UnixHTTPConnection directly instead of using
+        # ConnectionCls, so _get_conn would discard every new connection (#519).
+        def new_conn(pool):
+            connection = pool.ConnectionCls(pool.base_url, pool.socket_path, pool.timeout)
+            remover.add_connection_to_pool_entry(pool, connection)
+            return connection
+
+        connection_cls = _ThreadConnection(stub, UnixHTTPConnection, self.resets)
+        return (
+            mock.patch.object(UnixHTTPConnectionPool, "ConnectionCls", connection_cls),
+            mock.patch.object(UnixHTTPConnectionPool, "_new_conn", new_conn),
+            remover,
         )
 
 

@@ -43,6 +43,7 @@ tests = [
     # (https://github.com/lexiforest/curl_cffi/pull/888). Drop this once an httpx-curl-cffi
     # release has https://github.com/vgavro/httpx-curl-cffi/commit/e63e06a
     "curl-cffi<0.17.1",
+    "docker",
     "httpbin>=0.10.3",
     "httplib2",
     "httpx",
