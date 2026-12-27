@@ -1,5 +1,5 @@
 import itertools
-from unittest import mock
+import logging
 
 import pytest
 
@@ -364,17 +364,47 @@ def test_get_matchers_results(r1, r2, expected_successes, expected_failures):
         assert failures[i][1] is not None
 
 
-@mock.patch("vcr.matchers.get_matchers_results")
+@pytest.mark.parametrize("log_level", [logging.INFO, logging.DEBUG])
 @pytest.mark.parametrize(
-    "successes, failures, expected_match",
-    [(["method", "path"], [], True), (["method"], ["path"], False), ([], ["method", "path"], False)],
+    "r2, expected_match",
+    [
+        (request.Request("GET", "http://host.com/p?a=b", "", {}), True),
+        (request.Request("GET", "http://host.com/x?a=b", "", {}), False),
+        (request.Request("POST", "http://host.com/p?a=b", "", {}), False),
+        (request.Request("POST", "http://host.com/x?a=b", "", {}), False),
+    ],
 )
-def test_requests_match(mock_get_matchers_results, successes, failures, expected_match):
-    mock_get_matchers_results.return_value = (successes, failures)
+def test_requests_match(caplog, log_level, r2, expected_match):
+    caplog.set_level(log_level, logger="vcr.matchers")
     r1 = request.Request("GET", "http://host.com/p?a=b", "", {})
-    r2 = request.Request("GET", "http://host.com/p?a=b", "", {})
-    match = matchers.requests_match(r1, r2, [matchers.method, matchers.path])
-    assert match is expected_match
+    assert matchers.requests_match(r1, r2, [matchers.method, matchers.path]) is expected_match
+
+
+def test_requests_match_stops_at_the_first_failed_matcher(caplog):
+    caplog.set_level(logging.INFO, logger="vcr.matchers")
+    calls = []
+
+    def failing(r1, r2):
+        calls.append("failing")
+        raise AssertionError("differ")
+
+    def not_reached(r1, r2):
+        calls.append("not_reached")
+
+    r = request.Request("GET", "http://host.com/p?a=b", "", {})
+    assert matchers.requests_match(r, r, [failing, not_reached]) is False
+    assert calls == ["failing"]
+
+
+def test_requests_match_logs_every_failed_matcher_at_debug_level(caplog):
+    caplog.set_level(logging.DEBUG, logger="vcr.matchers")
+    r1 = request.Request("GET", "http://host.com/p?a=b", "", {})
+    r2 = request.Request("POST", "http://host.com/x?a=b", "", {})
+    assert matchers.requests_match(r1, r2, [matchers.method, matchers.path]) is False
+    [record] = [record for record in caplog.records if record.name == "vcr.matchers"]
+    assert record.getMessage() == (
+        f"Requests {r1} and {r2} differ.\nFailure details:\n[('method', 'GET != POST'), ('path', '/p != /x')]"
+    )
 
 
 def test_path_matcher_treats_empty_and_root_as_equal():
