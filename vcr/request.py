@@ -42,6 +42,7 @@ class Request:
     def uri(self, uri):
         self._uri = uri
         self.__dict__.pop("parsed_uri", None)
+        self.__dict__.pop("_sorted_query", None)
 
     @cached_property
     def parsed_uri(self):
@@ -116,10 +117,15 @@ class Request:
     def path(self):
         return self.parsed_uri.path
 
+    @cached_property
+    def _sorted_query(self):
+        # Parsed once: the query matcher compares a request with every
+        # interaction of the cassette.
+        return tuple(sorted(parse_qsl(self.parsed_uri.query, keep_blank_values=True)))
+
     @property
     def query(self):
-        q = self.parsed_uri.query
-        return sorted(parse_qsl(q, keep_blank_values=True))
+        return list(self._sorted_query)
 
     # alias for backwards compatibility
     @property
