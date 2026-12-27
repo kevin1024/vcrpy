@@ -1,7 +1,8 @@
 [project]
 name = "vcrpy"
 authors = [{name = "Kevin McCarthy", email = "me@kevinmccarthy.org"}]
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE.txt"]
 description = "Automatically mock your HTTP interactions to simplify and speed up testing"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -19,7 +20,6 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: PyPy",
     "Topic :: Software Development :: Testing",
     "Topic :: Internet :: WWW/HTTP",
-    "License :: OSI Approved :: MIT License",
 ]
 urls = {Homepage = "https://github.com/kevin1024/vcrpy"}
 requires-python = ">=3.11"
@@ -93,7 +93,7 @@ namespaces = false
 version = {attr = "vcr.__version__"}
 
 [build-system]
-requires = ["setuptools>=61.2"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.codespell]
