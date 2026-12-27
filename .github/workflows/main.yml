@@ -12,6 +12,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # to upload the coverage to Codecov with OIDC
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +49,7 @@ jobs:
       - name: Install project dependencies
         run: |
           uv pip install --system --upgrade pip setuptools
-          uv pip install --system codecov '.[${{ matrix.test-dependencies }}]'
+          uv pip install --system '.[${{ matrix.test-dependencies }}]'
           uv pip check
 
       - name: Allow creation of user namespaces (e.g. to the unshare command)
@@ -77,5 +80,9 @@ jobs:
                 tests/integration/test_multithreading.py \
                 tests/integration/test_urllib3.py tests/integration/test_boto3.py'
 
-      - name: Run coverage
-        run: codecov
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: coverage.xml
+          # Pull requests from forks get no OIDC token, and upload without one.
+          use_oidc: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
