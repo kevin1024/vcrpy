@@ -251,10 +251,17 @@ def _get_transformers(request):
 
 
 def requests_match(r1, r2, matchers):
+    if not log.isEnabledFor(logging.DEBUG):
+        # Playback compares a request with every interaction of the cassette, so
+        # stop at the first matcher that fails, unless the failures are logged.
+        for matcher in matchers:  # noqa: SIM110 - faster than all() over a generator
+            if not _evaluate_matcher(matcher, r1, r2)[0]:
+                return False
+        return True
     _, failures = get_matchers_results(r1, r2, matchers)
     if failures:
-        log.debug(f"Requests {r1} and {r2} differ.\nFailure details:\n{failures}")
-    return len(failures) == 0
+        log.debug("Requests %s and %s differ.\nFailure details:\n%s", r1, r2, failures)
+    return not failures
 
 
 def _evaluate_matcher(matcher_function, *args):
