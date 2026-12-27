@@ -3,7 +3,6 @@
 import asyncio
 import functools
 import inspect
-import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from http.cookies import CookieError, Morsel, SimpleCookie
@@ -81,15 +80,6 @@ class MockClientResponse(ClientResponse):
             session=None,
             **extra,
         )
-
-    async def json(self, *, encoding=None, loads=json.loads, **kwargs):
-        stripped = self._body.strip()
-        if not stripped:
-            return None
-
-        if encoding is None:
-            encoding = self.get_encoding()
-        return loads(stripped.decode(encoding))
 
     async def text(self, encoding=None, errors="strict"):
         # Like aiohttp, decode with the charset of the Content-Type header,
