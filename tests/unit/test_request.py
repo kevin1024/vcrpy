@@ -80,6 +80,12 @@ def test_parsed_uri_follows_uri_changes():
     assert (req.host, req.port, req.query) == ("example.com", 3000, [("b", "2")])
 
 
+def test_query_is_a_new_list_each_time():
+    req = Request("GET", "http://go.com/?b=2&a=1", "", {})
+    req.query.append(("c", "3"))
+    assert req.query == [("a", "1"), ("b", "2")]
+
+
 def _sync_body_generator():
     yield b"hello "
     yield b"world"
