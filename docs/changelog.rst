@@ -3,6 +3,9 @@ Changelog
 
 All help in providing PRs to close out bug issues is appreciated. Even if that is providing a repo that fully replicates issues. We have very generous contributors that have added these to bug issues which meant another contributor picked up the bug and closed it out.
 
+-  Unreleased
+    - **Breaking:** Fix aiohttp's ``response.json()`` skipping the ``Content-Type`` check when played back. A response that isn't sent as JSON, such as an HTML error page, raised ``json.JSONDecodeError`` or was parsed anyway, where aiohttp raises ``aiohttp.ContentTypeError``. Playback now raises ``ContentTypeError`` too, unless you pass ``content_type=None``. This also happens if a ``before_record_response`` hook removed the ``Content-Type`` header from the cassette: keep the header in the hook and record the cassette again
+
 -  10.0.0
     - **Breaking:** The default matchers now distinguish ``/items?x=`` from ``/items`` and ``/items;v=1`` from ``/items;v=2``. Query filtering also keeps blank values. If a cassette relied on either false match, record the missing request (#1036, #1141) - thanks @liuyaohui666 and @hemreduru
     - **Breaking:** When matching on ``body``, keep blank form fields. An empty field no longer matches an omitted field or a different number of repeated values (#1105) - thanks @anticipate218

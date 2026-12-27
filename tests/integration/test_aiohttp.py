@@ -405,6 +405,28 @@ def test_aiohttp_test_client_charset(aiohttp_client, tmpdir, url, method, expect
         assert cassette.play_count == 1
 
 
+def test_aiohttp_test_client_json_unexpected_content_type(aiohttp_client, tmpdir):
+    # Like aiohttp, json() raises ContentTypeError for a body sent as text/plain,
+    # unless content_type=None, both when recording and when playing back.
+    loop = asyncio.get_event_loop()
+    client = loop.run_until_complete(aiohttp_client(aiohttp_app()))
+
+    def check_json():
+        response = loop.run_until_complete(client.get("/json/as-text"))
+        with pytest.raises(aiohttp.ContentTypeError):
+            loop.run_until_complete(response.json())
+        assert loop.run_until_complete(response.json(content_type=None)) == {"name": "value"}
+
+    check_json()
+
+    with vcr.use_cassette(str(tmpdir.join("json_as_text.yaml"))):
+        check_json()
+
+    with vcr.use_cassette(str(tmpdir.join("json_as_text.yaml"))) as cassette:
+        check_json()
+        assert cassette.play_count == 1
+
+
 def test_aiohttp_test_client_long_line(aiohttp_client, tmpdir):
     # Clients such as google-genai raise ``read_bufsize`` to read long lines of
     # server-sent events. Recorded and replayed bodies must not refuse them.

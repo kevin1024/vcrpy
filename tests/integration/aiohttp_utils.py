@@ -65,6 +65,9 @@ def aiohttp_app():
     async def json_empty_body(request):
         return aiohttp.web.json_response()
 
+    async def json_as_text(request):
+        return aiohttp.web.Response(text='{"name": "value"}')
+
     async def long_line(request):
         return aiohttp.web.Response(body=LONG_LINE_BODY, content_type="text/event-stream")
 
@@ -84,5 +87,6 @@ def aiohttp_app():
     app.router.add_get("/json/utf16", json_utf16)
     app.router.add_get("/json", json)
     app.router.add_get("/json/empty", json_empty_body)
+    app.router.add_get("/json/as-text", json_as_text)
     app.router.add_get("/long-line", long_line)
     return app
