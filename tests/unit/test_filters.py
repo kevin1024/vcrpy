@@ -646,6 +646,30 @@ def test_decode_response_gzip():
     assert decoded_response["headers"]["content-length"] == [str(len(body))]
 
 
+@pytest.mark.parametrize(
+    "trailing",
+    [b"", b"\0\0", b"not gzip", gzip.compress(b"cut")[:-4]],
+    ids=["nothing", "padding", "other data", "incomplete member"],
+)
+def test_decode_response_gzip_with_several_members(trailing):
+    recorded_response = {
+        "body": {"string": gzip.compress(b"first,") + gzip.compress(b"second") + trailing},
+        "headers": {"content-encoding": ["gzip"], "content-length": ["52"]},
+    }
+
+    decoded_response = decode_response(recorded_response)
+
+    assert decoded_response["body"]["string"] == b"first,second"
+    assert decoded_response["headers"] == {"content-length": ["12"]}
+
+
+def test_decode_response_gzip_incomplete_is_unchanged():
+    body = gzip.compress(b"gzip message")[:-4]
+    recorded_response = {"body": {"string": body}, "headers": {"content-encoding": ["gzip"]}}
+
+    assert decode_response(recorded_response)["body"]["string"] == body
+
+
 def test_decode_response_gzip_already_decompressed():
     body = b"gzip message"
     gzip_response = {
