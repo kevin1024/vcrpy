@@ -25,13 +25,31 @@ def decompress_deflate(body):
         return body
 
 
-def decompress_gzip(body):
+def _decompress_gzip_member(data):
+    """Return the first gzip member of data, decompressed, and what follows it."""
     # To (de-)compress gzip format, use wbits = zlib.MAX_WBITS | 16.
+    decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
+    member = decompressor.decompress(data)
+    if not decompressor.eof:
+        raise zlib.error("incomplete gzip member")
+    return member, decompressor.unused_data
+
+
+def decompress_gzip(body):
     try:
-        return zlib.decompress(body, zlib.MAX_WBITS | 16)
+        member, rest = _decompress_gzip_member(body)
     except zlib.error:
         # Assume the response was already decompressed
         return body
+    members = [member]
+    while rest:
+        try:
+            member, rest = _decompress_gzip_member(rest)
+        except zlib.error:
+            # Ignore anything after the last complete member
+            break
+        members.append(member)
+    return b"".join(members)
 
 
 AVAILABLE_DECOMPRESSORS = {
