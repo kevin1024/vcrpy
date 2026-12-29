@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import copy
 import functools
@@ -439,6 +440,42 @@ def test_use_as_decorator_on_generator():
         yield 2
 
     assert list(test_function()) == [1, 2]
+
+
+def test_use_as_decorator_on_async_generator():
+    original_http_connection = httplib.HTTPConnection
+    events = []
+
+    @Cassette.use(path="test", inject=True)
+    async def test_function(cassette):
+        assert httplib.HTTPConnection.cassette is cassette
+        try:
+            sent = yield 1
+            assert httplib.HTTPConnection.cassette is cassette
+            try:
+                yield sent
+            except KeyError:
+                yield 3
+        finally:
+            assert httplib.HTTPConnection.cassette is cassette
+            events.append("closed")
+
+    async def run():
+        generator = test_function()
+        assert await generator.__anext__() == 1
+        assert await generator.asend(2) == 2
+        assert await generator.athrow(KeyError()) == 3
+        assert [value async for value in generator] == []
+        assert httplib.HTTPConnection is original_http_connection
+
+        # closing early closes the wrapped generator while the cassette is still in use
+        generator = test_function()
+        await generator.__anext__()
+        await generator.aclose()
+        assert httplib.HTTPConnection is original_http_connection
+
+    asyncio.run(run())
+    assert events == ["closed", "closed"]
 
 
 @mock.patch("vcr.cassette.get_matchers_results")
