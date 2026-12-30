@@ -99,6 +99,7 @@ build-backend = "setuptools.build_meta"
 [tool.codespell]
 skip = '.git,*.pdf,*.svg,.tox'
 ignore-regex = "\\\\[fnrstv]"
+ignore-words-list = 'asend'
 
 [tool.pytest]
 addopts = ["--strict-config", "--strict-markers"]
