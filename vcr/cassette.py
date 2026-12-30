@@ -8,7 +8,7 @@ from inspect import iscoroutinefunction
 
 import wrapt
 
-from ._handle_coroutine import handle_coroutine
+from ._handle_coroutine import handle_async_generator, handle_coroutine
 from .errors import MissingMetadataError, UnhandledHTTPRequestError
 from .filters import sensitive_data_hooks
 from .matchers import get_matchers_results, method, requests_match, uri
@@ -128,6 +128,8 @@ class CassetteContextDecorator:
 
         if iscoroutinefunction(function):
             return handle_coroutine(vcr=self, fn=handle_function)
+        if inspect.isasyncgenfunction(function):
+            return handle_async_generator(vcr=self, fn=handle_function)
         if inspect.isgeneratorfunction(function):
             return self._handle_generator(fn=handle_function)
 
