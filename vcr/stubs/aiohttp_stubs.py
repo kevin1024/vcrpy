@@ -14,6 +14,7 @@ from aiohttp import (
     ClientResponse,
     ClientSession,
     CookieJar,
+    FormData,
     RequestInfo,
     hdrs,
     streams,
@@ -343,14 +344,29 @@ def _read_and_rewind(file):
     return content
 
 
+def _form_data_fields(form):
+    """Return the fields of a ``FormData`` as the dict one could pass as ``data`` instead.
+
+    A field that was added more than once has a list of its values.
+    """
+    fields = {}
+    for options, _headers, value in form._fields:
+        value = _read_and_rewind(value) if _is_seekable_file(value) else value
+        fields.setdefault(options["name"], []).append(value)
+    return {name: values[0] if len(values) == 1 else values for name, values in fields.items()}
+
+
 def _recordable_data(data):
     """Replace open files in form data with their contents for recording.
 
     aiohttp accepts files as form field values (``data={"file": f}``). An
     open file can't be copied or written to a cassette, so record its
     contents instead and rewind it, so aiohttp still sends the whole file.
-    Data without seekable files is returned unchanged.
+    A ``FormData`` can't be written to a cassette either, so record its fields.
+    Other data without seekable files is returned unchanged.
     """
+    if isinstance(data, FormData):
+        return _form_data_fields(data)
     if isinstance(data, Mapping):
         fields = list(data.items())
     elif isinstance(data, (list, tuple)) and all(isinstance(f, tuple) and len(f) == 2 for f in data):
