@@ -279,6 +279,39 @@ def test_post_file_upload(tmpdir, httpbin, as_pairs):
 
 
 @pytest.mark.online
+def test_post_form_data(tmpdir, httpbin):
+    # A FormData can't be written to a cassette, so saving it used to fail.
+    url = httpbin.url + "/post"
+    upload = tmpdir.join("upload.txt")
+    upload.write_binary(b"file contents")
+    cassette_file = str(tmpdir.join("form_data.yaml"))
+    options = {"filter_post_data_parameters": ["token"], "match_on": ["method", "uri", "body"]}
+
+    def post_form(name):
+        with upload.open("rb") as f:
+            form = aiohttp.FormData({"token": "secret", "name": name})
+            form.add_field("tag", "a")
+            form.add_field("tag", "b")
+            form.add_field("file", f)
+            return post(url, data=form)
+
+    with vcr.use_cassette(cassette_file, **options):
+        _, response_json = post_form("vcr")
+    # The whole form still reaches the server.
+    response = json.loads(response_json)
+    assert response["form"] == {"token": "secret", "name": "vcr", "tag": ["a", "b"]}
+    assert response["files"] == {"file": "file contents"}
+
+    with vcr.use_cassette(cassette_file, **options) as cassette:
+        assert cassette.requests[0].body == {"name": "vcr", "tag": ["a", "b"], "file": b"file contents"}
+        _, cassette_response_json = post_form("vcr")
+        assert cassette_response_json == response_json
+        assert cassette.play_count == 1
+        with pytest.raises(vcr.errors.CannotOverwriteExistingCassetteException):
+            post_form("other")
+
+
+@pytest.mark.online
 def test_params(tmpdir, httpbin):
     url = httpbin.url + "/get?d=d"
     headers = {"Content-Type": "application/json"}
